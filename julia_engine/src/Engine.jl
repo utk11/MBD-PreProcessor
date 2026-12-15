@@ -7,8 +7,8 @@ using ..SO3
 using ..Constraints
 using ..LinearSolvers
 
-export ComponentPlanJL, PreparedModelJL, WorkspaceJL, PhaseTraceJL, SolveResultJL
-export make_workspace, solve_assembly!, solve_drag!, diagnose_model!
+export ComponentPlanJL, PreparedModelJL, SparsePlanCache, WorkspaceJL, PhaseTraceJL, SolveResultJL
+export make_workspace, get_sparse_plan_cache!, assemble_sparse!, solve_assembly!, solve_drag!, diagnose_model!
 
 const LAM0 = 1e-3
 const LAM_MIN = 1e-9
@@ -46,6 +46,22 @@ struct PreparedModelJL
     analysis_plan::ComponentPlanJL
 end
 
+"""
+Fixed structural sparse Jacobian, scatter map, and cached normal-equations solver
+for one `(model, plan, pin_col, pin_width)` combination.
+"""
+struct SparsePlanCache
+    model::PreparedModelJL
+    plan::ComponentPlanJL
+    pin_col::Int          # -1 if no pin, else 0-based pin column
+    pin_width::Int        # 0, 3, or 6
+    J::SparseMatrixCSC{Float64,Int}
+    scatter_nz::Vector{Int}
+    has_duplicates::Bool
+    pin_nz::Vector{Int}
+    solver_cache::SparseNormalCache
+end
+
 mutable struct WorkspaceJL
     origin::Vector{SVector{3,Float64}}
     rotation::Vector{SMatrix{3,3,Float64}}
@@ -60,10 +76,13 @@ mutable struct WorkspaceJL
     system::Matrix{Float64}
     gradient::Vector{Float64}
     delta::Vector{Float64}
-    # Sparse assembly buffers (CSC triplets)
+    # Sparse assembly buffers (CSC triplets, used only during one-time pattern builds)
     sp_I::Vector{Int}
     sp_J::Vector{Int}
     sp_V::Vector{Float64}
+    # Cached fixed-pattern sparse Jacobians & symbolic factorizations per (model, plan, pin_col, pin_width)
+    sparse_cache::Dict{Tuple{UInt,UInt,Int,Int},SparsePlanCache}
+    sparse_cache_builds::Int
 end
 
 function make_workspace(model::PreparedModelJL)::WorkspaceJL
@@ -93,6 +112,8 @@ function make_workspace(model::PreparedModelJL)::WorkspaceJL
         Int[],
         Int[],
         Float64[],
+        Dict{Tuple{UInt,UInt,Int,Int},SparsePlanCache}(),
+        0,
     )
 end
 
@@ -220,7 +241,220 @@ function assemble_dense!(
     end
 end
 
-"""Build a SparseMatrixCSC Jacobian directly from AD blocks (+ optional pin rows)."""
+@inline function _find_csc_nz(J::SparseMatrixCSC{Float64,Int}, row::Int, col::Int)::Int
+    lo = J.colptr[col]
+    hi = J.colptr[col + 1] - 1
+    idx = searchsortedfirst(J.rowval, row, lo, hi, Base.Order.Forward)
+    @assert idx <= hi && J.rowval[idx] == row
+    return idx
+end
+
+"""
+Build the fixed structural CSC pattern of `J` (keeping all structural entries,
+including exact zeros and optional pin rows), its scatter index map, and its
+cached normal-equations + CHOLMOD symbolic factorization once per plan/pin shape.
+"""
+function _build_sparse_plan_cache(
+    model::PreparedModelJL,
+    plan::ComponentPlanJL,
+    ws::WorkspaceJL,
+    n_system::Int,
+    pin_col_key::Int,
+    pin_width::Int,
+)::SparsePlanCache
+    I_buf = ws.sp_I
+    J_buf = ws.sp_J
+    V_buf = ws.sp_V
+    empty!(I_buf)
+    empty!(J_buf)
+    empty!(V_buf)
+
+    n_loc = length(plan.joint_indices)
+    est_nnz = 72 * n_loc + pin_width
+    sizehint!(I_buf, est_nnz)
+    sizehint!(J_buf, est_nnz)
+    sizehint!(V_buf, est_nnz)
+
+    has_dup = false
+    @inbounds for local_i in 1:n_loc
+        k = plan.joint_indices[local_i]
+        row0 = plan.row_offset[local_i]
+        w = model.n_rows[k]
+        c1 = plan.scatter_col[local_i, 1]
+        c2 = plan.scatter_col[local_i, 2]
+        if c1 >= 0 && c1 == c2
+            has_dup = true
+        end
+        if c1 >= 0
+            for c in 1:6, r in 1:w
+                push!(I_buf, row0 + r)
+                push!(J_buf, c1 + c)
+                push!(V_buf, 1.0)
+            end
+        end
+        if c2 >= 0
+            for c in 1:6, r in 1:w
+                push!(I_buf, row0 + r)
+                push!(J_buf, c2 + c)
+                push!(V_buf, 1.0)
+            end
+        end
+    end
+
+    if pin_col_key >= 0 && pin_width > 0
+        row0 = plan.n_residual_rows
+        for i in 1:pin_width
+            push!(I_buf, row0 + i)
+            push!(J_buf, pin_col_key + i)
+            push!(V_buf, 1.0)
+        end
+    end
+
+    J = sparse(I_buf, J_buf, V_buf, n_system, plan.ncols)
+    if nnz(J) < length(I_buf)
+        has_dup = true
+    end
+
+    # Precompute scatter map: (local_i, endpoint, c, r) -> index in J.nzval
+    scatter_nz = Int[]
+    sizehint!(scatter_nz, 72 * n_loc)
+    @inbounds for local_i in 1:n_loc
+        k = plan.joint_indices[local_i]
+        row0 = plan.row_offset[local_i]
+        w = model.n_rows[k]
+        c1 = plan.scatter_col[local_i, 1]
+        if c1 >= 0
+            for c in 1:6, r in 1:w
+                push!(scatter_nz, _find_csc_nz(J, row0 + r, c1 + c))
+            end
+        end
+        c2 = plan.scatter_col[local_i, 2]
+        if c2 >= 0
+            for c in 1:6, r in 1:w
+                push!(scatter_nz, _find_csc_nz(J, row0 + r, c2 + c))
+            end
+        end
+    end
+
+    pin_nz = Int[]
+    if pin_col_key >= 0 && pin_width > 0
+        sizehint!(pin_nz, pin_width)
+        row0 = plan.n_residual_rows
+        for i in 1:pin_width
+            push!(pin_nz, _find_csc_nz(J, row0 + i, pin_col_key + i))
+        end
+    end
+
+    solver_cache = make_sparse_normal_cache(J)
+    return SparsePlanCache(
+        model, plan, pin_col_key, pin_width,
+        J, scatter_nz, has_dup, pin_nz, solver_cache,
+    )
+end
+
+"""Retrieve or build the cached fixed-pattern sparse Jacobian and solver state."""
+function get_sparse_plan_cache!(
+    ws::WorkspaceJL,
+    model::PreparedModelJL,
+    plan::ComponentPlanJL,
+    n_system::Int,
+    pin_col::Union{Nothing,Int},
+    pin_width::Int,
+)::SparsePlanCache
+    pin_col_key = (pin_col === nothing || pin_width <= 0) ? -1 : pin_col
+    pw = (pin_col === nothing || pin_width <= 0) ? 0 : pin_width
+    key = (objectid(model), objectid(plan), pin_col_key, pw)
+    cached = get(ws.sparse_cache, key, nothing)
+    if cached !== nothing && cached.model === model && cached.plan === plan &&
+       size(cached.J, 1) == n_system && size(cached.J, 2) == plan.ncols
+        return cached
+    end
+    entry = _build_sparse_plan_cache(model, plan, ws, n_system, pin_col_key, pw)
+    ws.sparse_cache[key] = entry
+    ws.sparse_cache_builds += 1
+    return entry
+end
+
+"""Overwrite the fixed-pattern sparse Jacobian's `nzval` in place (allocation-free)."""
+function assemble_sparse!(
+    cache::SparsePlanCache,
+    plan::ComponentPlanJL,
+    model::PreparedModelJL,
+    ws::WorkspaceJL,
+    joint_weight::Float64,
+    pin_sqrt::Float64,
+)::SparseMatrixCSC{Float64,Int}
+    nz = cache.J.nzval
+    snz = cache.scatter_nz
+    blocks1 = ws.blocks1
+    blocks2 = ws.blocks2
+    jidx = plan.joint_indices
+    nrows_arr = model.n_rows
+    scol = plan.scatter_col
+    pos = 0
+
+    if cache.has_duplicates
+        fill!(nz, 0.0)
+        @inbounds for local_i in eachindex(jidx)
+            k = jidx[local_i]
+            w = nrows_arr[k]
+            c1 = scol[local_i, 1]
+            if c1 >= 0
+                B1 = blocks1[k]::SMatrix{6,6,Float64,36}
+                for c in 1:6, r in 1:w
+                    pos += 1
+                    nz[snz[pos]] += joint_weight * B1[r, c]
+                end
+            end
+            c2 = scol[local_i, 2]
+            if c2 >= 0
+                B2 = blocks2[k]::SMatrix{6,6,Float64,36}
+                for c in 1:6, r in 1:w
+                    pos += 1
+                    nz[snz[pos]] += joint_weight * B2[r, c]
+                end
+            end
+        end
+    else
+        @inbounds for local_i in eachindex(jidx)
+            k = jidx[local_i]
+            w = nrows_arr[k]
+            c1 = scol[local_i, 1]
+            if c1 >= 0
+                B1 = blocks1[k]::SMatrix{6,6,Float64,36}
+                for c in 1:6, r in 1:w
+                    pos += 1
+                    nz[snz[pos]] = joint_weight * B1[r, c]
+                end
+            end
+            c2 = scol[local_i, 2]
+            if c2 >= 0
+                B2 = blocks2[k]::SMatrix{6,6,Float64,36}
+                for c in 1:6, r in 1:w
+                    pos += 1
+                    nz[snz[pos]] = joint_weight * B2[r, c]
+                end
+            end
+        end
+    end
+
+    pin_nz = cache.pin_nz
+    n_pin = length(pin_nz)
+    if n_pin > 0
+        @inbounds for i in 1:min(3, n_pin)
+            nz[pin_nz[i]] = pin_sqrt
+        end
+        if n_pin == 6
+            @inbounds for i in 4:6
+                nz[pin_nz[i]] = -pin_sqrt
+            end
+        end
+    end
+
+    return cache.J
+end
+
+"""Compatibility wrapper returning the cached fixed-pattern sparse Jacobian updated in place."""
 function assemble_sparse(
     plan::ComponentPlanJL,
     model::PreparedModelJL,
@@ -231,60 +465,8 @@ function assemble_sparse(
     pin_width::Int,
     pin_sqrt::Float64,
 )::SparseMatrixCSC{Float64,Int}
-    I_buf = ws.sp_I
-    J_buf = ws.sp_J
-    V_buf = ws.sp_V
-    empty!(I_buf)
-    empty!(J_buf)
-    empty!(V_buf)
-
-    @inbounds for local_i in eachindex(plan.joint_indices)
-        k = plan.joint_indices[local_i]
-        row0 = plan.row_offset[local_i]
-        w = model.n_rows[k]
-        c1 = plan.scatter_col[local_i, 1]
-        if c1 >= 0
-            B1 = ws.blocks1[k]
-            for c in 1:6, r in 1:w
-                v = joint_weight * B1[r, c]
-                if v != 0.0
-                    push!(I_buf, row0 + r)
-                    push!(J_buf, c1 + c)
-                    push!(V_buf, v)
-                end
-            end
-        end
-        c2 = plan.scatter_col[local_i, 2]
-        if c2 >= 0
-            B2 = ws.blocks2[k]
-            for c in 1:6, r in 1:w
-                v = joint_weight * B2[r, c]
-                if v != 0.0
-                    push!(I_buf, row0 + r)
-                    push!(J_buf, c2 + c)
-                    push!(V_buf, v)
-                end
-            end
-        end
-    end
-
-    if pin_col !== nothing && pin_width > 0
-        row0 = plan.n_residual_rows
-        for i in 1:3
-            push!(I_buf, row0 + i)
-            push!(J_buf, pin_col + i)
-            push!(V_buf, pin_sqrt)
-        end
-        if pin_width == 6
-            for i in 4:6
-                push!(I_buf, row0 + i)
-                push!(J_buf, pin_col + i)
-                push!(V_buf, -pin_sqrt)
-            end
-        end
-    end
-
-    return sparse(I_buf, J_buf, V_buf, n_system, plan.ncols)
+    cache = get_sparse_plan_cache!(ws, model, plan, n_system, pin_col, pin_width)
+    return assemble_sparse!(cache, plan, model, ws, joint_weight, pin_sqrt)
 end
 
 @inline function _write_pin!(
@@ -421,6 +603,8 @@ function _correct_drag_trial!(
     d_view = @view ws.delta[1:ncols]
     sys_view = @view ws.system[1:ncols, 1:ncols]
 
+    sp_cache = use_sparse ? get_sparse_plan_cache!(ws, model, plan, nrows, nothing, 0) : nothing
+
     for _ in 1:5
         evaluate_plan!(model, ws.trial_origin, ws.trial_rotation, plan, ws.residual, ws.blocks1, ws.blocks2, true)
         max_r = 0.0
@@ -440,8 +624,9 @@ function _correct_drag_trial!(
         end
 
         if use_sparse
-            J_sp = assemble_sparse(plan, model, ws, 1.0, nrows, nothing, 0, 0.0)
-            step = solve_sparse_damped!(J_sp, r_view, LAM_MIN, d_view)
+            sc = sp_cache::SparsePlanCache
+            J_sp = assemble_sparse!(sc, plan, model, ws, 1.0, 0.0)
+            step = solve_sparse_damped!(sc.solver_cache, J_sp, r_view, LAM_MIN, d_view)
         else
             assemble_dense!(plan, model, ws.blocks1, ws.blocks2, J_view, 1.0)
             step = solve_dense_damped!(J_view, r_view, LAM_MIN, H_view, g_view, d_view, sys_view)
@@ -609,6 +794,9 @@ function _solve_plan!(
     d_view = @view ws.delta[1:ncols]
     sys_view = @view ws.system[1:ncols, 1:ncols]
 
+    sp_cache = (use_sparse && ncols > 0) ?
+        get_sparse_plan_cache!(ws, model, plan, n_system, pin_col, pin_width) : nothing
+
     for iter in 1:max_iters
         t0 = trace.enabled ? time_ns() : UInt64(0)
         evaluate_plan!(model, ws.origin, ws.rotation, plan, ws.residual, ws.blocks1, ws.blocks2, true)
@@ -663,12 +851,13 @@ function _solve_plan!(
 
         # Assemble + linear solve
         if use_sparse
+            sc = sp_cache::SparsePlanCache
             t1 = trace.enabled ? time_ns() : UInt64(0)
-            J_sp = assemble_sparse(plan, model, ws, joint_weight, n_system, pin_col, pin_width, pin_sqrt)
+            J_sp = assemble_sparse!(sc, plan, model, ws, joint_weight, pin_sqrt)
             _add_phase!(trace, "assemble", trace.enabled ? (time_ns() - t1) * 1e-9 : 0.0)
 
             t2 = trace.enabled ? time_ns() : UInt64(0)
-            step = solve_sparse_damped!(J_sp, r_sys_view, lam, d_view)
+            step = solve_sparse_damped!(sc.solver_cache, J_sp, r_sys_view, lam, d_view)
             _add_phase!(trace, "linear", trace.enabled ? (time_ns() - t2) * 1e-9 : 0.0)
         else
             t1 = trace.enabled ? time_ns() : UInt64(0)
