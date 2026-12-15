@@ -15,6 +15,8 @@ import numpy as np
 
 from core.data_structures import Force, Joint, RigidBody, State, Torque
 from core.dynamics.reports import DynamicsReport, DynamicsSnapshot
+from core.force_elements import Bushing, ForceElement, SpringDamper, TorsionalSpringDamper
+from core.kinematics import markers as M
 from core.kinematics.backends.julia_client import (
     get_shared_julia_client,
     serialize_prepared_model,
@@ -87,6 +89,8 @@ class DynamicsSession:
         max_stab_iters: int = 5,
         forces: Optional[Sequence[Force]] = None,
         torques: Optional[Sequence[Torque]] = None,
+        force_elements: Optional[Sequence[ForceElement]] = None,
+        implicit_theta: float = 0.5,
         formulation_version: str = FORMULATION_COMPAT,
         grouping: str = GROUPING_COMPATIBILITY,
     ):
@@ -125,6 +129,10 @@ class DynamicsSession:
         self.max_stab_iters = int(max_stab_iters)
         self.forces: List[Force] = list(forces) if forces is not None else []
         self.torques: List[Torque] = list(torques) if torques is not None else []
+        self.force_elements: List[ForceElement] = list(force_elements) if force_elements is not None else []
+        if not (np.isfinite(implicit_theta) and 0.5 <= float(implicit_theta) <= 1.0):
+            raise ValueError(f"implicit_theta must be in [0.5, 1.0] (got {implicit_theta}).")
+        self.implicit_theta: float = float(implicit_theta)
         self.formulation_version = formulation_version
         self.grouping = grouping
 
@@ -261,6 +269,72 @@ class DynamicsSession:
             })
         return forces_out, torques_out
 
+    def _serialize_force_elements(
+        self,
+        model: PreparedModel,
+        pose_map: Dict[int, Tuple[np.ndarray, np.ndarray]],
+        elements: Sequence[ForceElement],
+    ) -> List[dict]:
+        known_ids = set(int(b) for b in model.body_ids)
+        known_ids.add(self.ground_id)
+        movable = set(int(b) for b in model.analysis_plan.movable_body_ids)
+        out: List[dict] = []
+        for el in elements:
+            b1 = int(el.body1_id)
+            b2 = int(el.body2_id)
+            if b1 not in known_ids or b2 not in known_ids:
+                raise ValueError(f"Force element '{el.name}' references unknown body ({b1}, {b2}).")
+            if b1 not in movable and b2 not in movable:
+                raise ValueError(f"Force element '{el.name}' must act on at least one movable body.")
+            p1, R1 = self.ground_pose if b1 == self.ground_id else pose_map[b1]
+            p2, R2 = self.ground_pose if b2 == self.ground_id else pose_map[b2]
+            if el.marker1 is not None and el.marker2 is not None:
+                m1 = el.marker1
+                m2 = el.marker2
+            else:
+                f1 = el.frame1 if isinstance(el, SpringDamper) else el.frame
+                f2 = el.frame2 if isinstance(el, SpringDamper) else el.frame
+                m1 = M.capture_marker(f1, p1, R1)
+                m2 = M.capture_marker(f2, p2, R2)
+            rec = {
+                "name": el.name,
+                "type": el.element_type,
+                "body1_id": b1,
+                "body2_id": b2,
+                "marker1_origin": np.asarray(m1.origin, dtype=np.float64).reshape(3).tolist(),
+                "marker1_R": np.asarray(m1.rotation_matrix, dtype=np.float64).reshape(3, 3).tolist(),
+                "marker2_origin": np.asarray(m2.origin, dtype=np.float64).reshape(3).tolist(),
+                "marker2_R": np.asarray(m2.rotation_matrix, dtype=np.float64).reshape(3, 3).tolist(),
+            }
+            if isinstance(el, SpringDamper):
+                rec.update({
+                    "stiffness": float(el.stiffness),
+                    "damping": float(el.damping),
+                    "free_length": float(el.free_length),
+                    "preload": float(el.preload),
+                })
+            elif isinstance(el, TorsionalSpringDamper):
+                rec.update({
+                    "axis_local": np.asarray(el.axis_local, dtype=np.float64).reshape(3).tolist(),
+                    "stiffness": float(el.stiffness),
+                    "damping": float(el.damping),
+                    "free_angle": float(el.free_angle),
+                    "preload": float(el.preload),
+                })
+            elif isinstance(el, Bushing):
+                rec.update({
+                    "kt": np.asarray(el.translational_stiffness, dtype=np.float64).reshape(3).tolist(),
+                    "ct": np.asarray(el.translational_damping, dtype=np.float64).reshape(3).tolist(),
+                    "kr": np.asarray(el.rotational_stiffness, dtype=np.float64).reshape(3).tolist(),
+                    "cr": np.asarray(el.rotational_damping, dtype=np.float64).reshape(3).tolist(),
+                    "preload_force": np.asarray(el.preload_force, dtype=np.float64).reshape(3).tolist(),
+                    "preload_torque": np.asarray(el.preload_torque, dtype=np.float64).reshape(3).tolist(),
+                })
+            else:
+                raise TypeError(f"Unsupported force element type: {type(el).__name__}")
+            out.append(rec)
+        return out
+
     def _serialize_velocities(
         self,
         velocities: Optional[Dict[int, Tuple[Sequence[float], Sequence[float]]]],
@@ -281,6 +355,7 @@ class DynamicsSession:
         poses: Optional[Dict[int, Tuple[np.ndarray, np.ndarray]]] = None,
         forces: Optional[Sequence[Force]] = None,
         torques: Optional[Sequence[Torque]] = None,
+        force_elements: Optional[Sequence[ForceElement]] = None,
         t: float = 0.0,
     ) -> DynamicsSnapshot:
         """Upload model (if needed) and initialize dynamics state in Julia."""
@@ -289,7 +364,9 @@ class DynamicsSession:
         masses_json, inertias_json = self._gather_mass_properties(model)
         active_forces = self.forces if forces is None else list(forces)
         active_torques = self.torques if torques is None else list(torques)
+        active_elements = self.force_elements if force_elements is None else list(force_elements)
         forces_json, torques_json = self._serialize_loads(model, pose_map, active_forces, active_torques)
+        elements_json = self._serialize_force_elements(model, pose_map, active_elements)
 
         payload = {
             "cmd": "dyn_init",
@@ -301,6 +378,8 @@ class DynamicsSession:
             "gravity": self.gravity.tolist(),
             "forces": forces_json,
             "torques": torques_json,
+            "force_elements": elements_json,
+            "implicit_theta": self.implicit_theta,
             "linear_damping": self.linear_damping,
             "angular_damping": self.angular_damping,
             "eps": self.eps,
@@ -320,8 +399,12 @@ class DynamicsSession:
             kinetic_energy=_float_or_nan(raw.get("kinetic_energy")),
             potential_energy=_float_or_nan(raw.get("potential_energy")),
             external_work=_float_or_nan(raw.get("external_work", 0.0)),
+            element_energy=_float_or_nan(raw.get("element_energy", 0.0)),
+            dissipated_energy=_float_or_nan(raw.get("dissipated_energy", 0.0)),
             poses=_decode_poses(raw.get("poses")),
             velocities=_decode_velocities(raw.get("velocities")),
+            element_outputs=list(raw.get("element_outputs") or []),
+            element_unwrap=list(raw.get("element_unwrap") or []),
         )
 
     def step(
@@ -364,10 +447,13 @@ class DynamicsSession:
                 kinetic_energy=_float_or_nan(snap.get("kinetic_energy")),
                 potential_energy=_float_or_nan(snap.get("potential_energy")),
                 external_work=_float_or_nan(snap.get("external_work", 0.0)),
+                element_energy=_float_or_nan(snap.get("element_energy", 0.0)),
+                dissipated_energy=_float_or_nan(snap.get("dissipated_energy", 0.0)),
                 poses=_decode_poses(snap.get("poses")),
                 velocities=_decode_velocities(snap.get("velocities")),
                 max_pos_drift_after=_float_or_nan(snap.get("max_pos_drift_after", 0.0)),
                 max_vel_drift_after=_float_or_nan(snap.get("max_vel_drift_after", 0.0)),
+                element_outputs=list(snap.get("element_outputs") or []),
             ))
 
         return DynamicsReport(
@@ -379,6 +465,8 @@ class DynamicsSession:
             kinetic_energy=_float_or_nan(raw.get("kinetic_energy")),
             potential_energy=_float_or_nan(raw.get("potential_energy")),
             external_work=_float_or_nan(raw.get("external_work", 0.0)),
+            element_energy=_float_or_nan(raw.get("element_energy", 0.0)),
+            dissipated_energy=_float_or_nan(raw.get("dissipated_energy", 0.0)),
             max_pos_drift_before=_float_or_nan(raw.get("max_pos_drift_before")),
             max_pos_drift_after=_float_or_nan(raw.get("max_pos_drift_after")),
             max_vel_drift_before=_float_or_nan(raw.get("max_vel_drift_before")),
@@ -393,6 +481,7 @@ class DynamicsSession:
             poses=_decode_poses(raw.get("poses")),
             velocities=_decode_velocities(raw.get("velocities")),
             trajectory=trajectory,
+            element_outputs=list(raw.get("element_outputs") or []),
         )
 
     def get_state(self) -> DynamicsSnapshot:
@@ -408,8 +497,12 @@ class DynamicsSession:
             kinetic_energy=_float_or_nan(raw.get("kinetic_energy")),
             potential_energy=_float_or_nan(raw.get("potential_energy")),
             external_work=_float_or_nan(raw.get("external_work", 0.0)),
+            element_energy=_float_or_nan(raw.get("element_energy", 0.0)),
+            dissipated_energy=_float_or_nan(raw.get("dissipated_energy", 0.0)),
             poses=_decode_poses(raw.get("poses")),
             velocities=_decode_velocities(raw.get("velocities")),
+            element_outputs=list(raw.get("element_outputs") or []),
+            element_unwrap=list(raw.get("element_unwrap") or []),
         )
 
     def set_state(
@@ -419,6 +512,8 @@ class DynamicsSession:
         velocities: Optional[Dict[int, Tuple[Sequence[float], Sequence[float]]]] = None,
         t: Optional[float] = None,
         external_work: Optional[float] = None,
+        dissipated_energy: Optional[float] = None,
+        element_unwrap: Optional[Sequence[dict]] = None,
         ground_pose: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     ) -> DynamicsSnapshot:
         """Overwrite poses, velocities, and/or time in the active Julia dynamics session."""
@@ -448,6 +543,10 @@ class DynamicsSession:
             payload["t"] = float(t)
         if external_work is not None:
             payload["external_work"] = float(external_work)
+        if dissipated_energy is not None:
+            payload["dissipated_energy"] = float(dissipated_energy)
+        if element_unwrap is not None:
+            payload["element_unwrap"] = list(element_unwrap)
 
         raw = self._client.call(payload)
         return DynamicsSnapshot(
@@ -455,8 +554,12 @@ class DynamicsSession:
             kinetic_energy=_float_or_nan(raw.get("kinetic_energy")),
             potential_energy=_float_or_nan(raw.get("potential_energy")),
             external_work=_float_or_nan(raw.get("external_work", 0.0)),
+            element_energy=_float_or_nan(raw.get("element_energy", 0.0)),
+            dissipated_energy=_float_or_nan(raw.get("dissipated_energy", 0.0)),
             poses=_decode_poses(raw.get("poses")),
             velocities=_decode_velocities(raw.get("velocities")),
+            element_outputs=list(raw.get("element_outputs") or []),
+            element_unwrap=list(raw.get("element_unwrap") or []),
         )
 
     def release(self) -> None:

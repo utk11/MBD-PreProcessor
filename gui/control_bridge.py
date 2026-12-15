@@ -14,10 +14,16 @@ from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer
 
 from core.data_structures import Frame, JointType
+from core.force_elements import (
+    Bushing,
+    SpringDamper,
+    TorsionalSpringDamper,
+    capture_element_markers,
+)
 from core.geometry_utils import GeometryUtils
-from core.joint_factory import make_joint
+from core.joint_factory import make_joint, resolve_frame
 from core.project_store import read_project, resolve_step_file, save_project
-from core.transforms import body_world_pose
+from core.transforms import attachment_world_frame, body_world_pose
 from gui.dynamics_player import DynamicsPlayer
 
 
@@ -101,6 +107,99 @@ class ApplicationControlBridge(QObject):
         if body is None:
             raise ValueError(f"Body {body_id} does not exist.")
         return body
+
+    def _validate_endpoint_body(self, body_id: int) -> None:
+        if int(body_id) != -1:
+            self._body(int(body_id))
+
+    def _endpoint_pose(self, body_id: int):
+        w = self.window
+        bid = int(body_id)
+        if bid == -1:
+            return w._body_pose_tuple(-1)
+        body = self._body(bid)
+        if w.document.state is not None:
+            pose = w.document.state.get_body_pose(bid)
+            if pose is not None:
+                return pose.origin.copy(), pose.rotation_matrix.copy()
+        return body_world_pose(body)
+
+    def _resolve_frame_for_body(self, body_id: int, frame_name: str) -> Frame:
+        w = self.window
+        bid = int(body_id)
+        if hasattr(w, "_joint_frames_for_body"):
+            opts = {opt.name: opt for opt in w._joint_frames_for_body(bid)}
+            if frame_name in opts:
+                bodies_by_id = {-1: getattr(w, "ground_body", None), **{int(b.id): b for b in w.document.bodies}}
+                return resolve_frame(opts[frame_name], bodies_by_id.get(bid), ground_pose=self._endpoint_pose(bid))
+            raise ValueError(f"Frame '{frame_name}' not available for body {bid}. Available: {list(opts)}")
+        # Fallback for minimal/headless window (e.g. ControlWindow in tests)
+        if frame_name in w.document.frames:
+            parent = w.document.frame_to_body.get(frame_name)
+            if parent is not None and int(parent) != bid:
+                raise ValueError(f"Frame '{frame_name}' belongs to body {parent}, not body {bid}.")
+            coords = w.document.frame_coordinates.get(frame_name, "world")
+            owner = None if (parent is None or int(parent) == -1) else self._body(int(parent))
+            world = attachment_world_frame(w.document.frames[frame_name], owner, coords)
+            return Frame(np.array(world.origin, copy=True), np.array(world.rotation_matrix, copy=True), frame_name)
+        if bid == -1 and frame_name == "World Frame":
+            p, R = self._endpoint_pose(-1)
+            return Frame(np.array(p, copy=True), np.array(R, copy=True), frame_name)
+        if bid != -1:
+            body = self._body(bid)
+            if body.local_frame is not None and body.local_frame.name == frame_name:
+                p, R = self._endpoint_pose(bid)
+                return Frame(np.array(p, copy=True), np.array(R, copy=True), frame_name)
+        raise ValueError(f"Frame '{frame_name}' not available for body {bid}.")
+
+    def _resolve_single_element_frame(self, body1_id: int, body2_id: int, frame_name: str) -> Frame:
+        w = self.window
+        for bid in (int(body1_id), int(body2_id), -1):
+            try:
+                return self._resolve_frame_for_body(bid, frame_name)
+            except ValueError:
+                pass
+        if frame_name in w.document.frames:
+            parent = w.document.frame_to_body.get(frame_name)
+            coords = w.document.frame_coordinates.get(frame_name, "world")
+            owner = None if (parent is None or int(parent) == -1) else w.document.body_by_id(int(parent))
+            world = attachment_world_frame(w.document.frames[frame_name], owner, coords)
+            return Frame(np.array(world.origin, copy=True), np.array(world.rotation_matrix, copy=True), frame_name)
+        raise ValueError(f"Frame '{frame_name}' not found.")
+
+    @staticmethod
+    def _serialize_force_element(el) -> dict:
+        rec = {
+            "name": el.name,
+            "type": el.element_type,
+            "body1_id": el.body1_id,
+            "body2_id": el.body2_id,
+        }
+        if isinstance(el, SpringDamper):
+            rec.update({
+                "stiffness": el.stiffness,
+                "damping": el.damping,
+                "free_length": el.free_length,
+                "preload": el.preload,
+            })
+        elif isinstance(el, TorsionalSpringDamper):
+            rec.update({
+                "axis": el.axis,
+                "stiffness": el.stiffness,
+                "damping": el.damping,
+                "free_angle": el.free_angle,
+                "preload": el.preload,
+            })
+        elif isinstance(el, Bushing):
+            rec.update({
+                "translational_stiffness": el.translational_stiffness,
+                "translational_damping": el.translational_damping,
+                "rotational_stiffness": el.rotational_stiffness,
+                "rotational_damping": el.rotational_damping,
+                "preload_force": el.preload_force,
+                "preload_torque": el.preload_torque,
+            })
+        return rec
 
     def _operation(self, kind, identity):
         # Bounded history; completed operations can be evicted, active ones cannot.
@@ -228,6 +327,10 @@ class ApplicationControlBridge(QObject):
                     "coordinates": w.document.frame_coordinates.get(name, "world"),
                     "origin": f.origin, "rotation_matrix": f.rotation_matrix} for name, f in w.document.frames.items()],
                 "forces": list(w.document.forces), "torques": list(w.document.torques),
+                "force_elements": [
+                    self._serialize_force_element(el)
+                    for el in getattr(w.document, "force_elements", {}).values()
+                ],
             })
         if command == "get_operation":
             operation = self.operations[arguments["operation_id"]]
@@ -334,6 +437,7 @@ class ApplicationControlBridge(QObject):
                 linear_solver=str(arguments.get("linear_solver", "sparse")),
                 damping=float(arguments.get("damping", 0.0)),
                 include_loads=bool(arguments.get("include_loads", True)),
+                implicit_theta=float(arguments.get("implicit_theta", 0.5)),
             ))
         if command in ("load_step", "load_project"):
             path = Path(arguments["path"]).expanduser().resolve(strict=True)
@@ -501,6 +605,108 @@ class ApplicationControlBridge(QObject):
             if name not in w.joints:
                 raise ValueError(f"Joint '{name}' does not exist.")
             w.on_joint_deleted(name)
+            return {"deleted": name}
+        if command == "create_spring_damper":
+            name = str(arguments["name"]).strip()
+            if not name:
+                raise ValueError("Force element name cannot be empty.")
+            if name in w.document.force_elements:
+                raise ValueError(f"Force element '{name}' already exists.")
+            body1_id = int(arguments["body1_id"])
+            body2_id = int(arguments["body2_id"])
+            self._validate_endpoint_body(body1_id)
+            self._validate_endpoint_body(body2_id)
+            frame1_name = str(arguments["frame1_name"])
+            frame2_name = str(arguments["frame2_name"])
+            world1 = self._resolve_frame_for_body(body1_id, frame1_name)
+            world2 = self._resolve_frame_for_body(body2_id, frame2_name)
+            fl = arguments.get("free_length")
+            el = SpringDamper(
+                name=name,
+                body1_id=body1_id,
+                body2_id=body2_id,
+                frame1=world1,
+                frame2=world2,
+                stiffness=float(arguments["stiffness"]),
+                damping=float(arguments["damping"]),
+                free_length=None if fl is None else float(fl),
+                preload=float(arguments.get("preload", 0.0)),
+            )
+            capture_element_markers(el, self._endpoint_pose(body1_id), self._endpoint_pose(body2_id))
+            el.marker1_source = frame1_name
+            el.marker2_source = frame2_name
+            w.document.add_force_element(el)
+            if hasattr(w, "force_element_renderer") and w.force_element_renderer is not None:
+                w.force_element_renderer.render_element(el, bodies=w.document.bodies, ground_body=getattr(w, "ground_body", None))
+            return json_safe(self._serialize_force_element(el))
+        if command == "create_torsional_spring":
+            name = str(arguments["name"]).strip()
+            if not name:
+                raise ValueError("Force element name cannot be empty.")
+            if name in w.document.force_elements:
+                raise ValueError(f"Force element '{name}' already exists.")
+            body1_id = int(arguments["body1_id"])
+            body2_id = int(arguments["body2_id"])
+            self._validate_endpoint_body(body1_id)
+            self._validate_endpoint_body(body2_id)
+            frame_name = str(arguments["frame_name"])
+            world_f = self._resolve_single_element_frame(body1_id, body2_id, frame_name)
+            el = TorsionalSpringDamper(
+                name=name,
+                body1_id=body1_id,
+                body2_id=body2_id,
+                frame=world_f,
+                axis=str(arguments.get("axis", "+Z")),
+                stiffness=float(arguments["stiffness"]),
+                damping=float(arguments["damping"]),
+                free_angle=float(arguments.get("free_angle", 0.0)),
+                preload=float(arguments.get("preload", 0.0)),
+            )
+            capture_element_markers(el, self._endpoint_pose(body1_id), self._endpoint_pose(body2_id))
+            el.marker1_source = frame_name
+            el.marker2_source = frame_name
+            w.document.add_force_element(el)
+            if hasattr(w, "force_element_renderer") and w.force_element_renderer is not None:
+                w.force_element_renderer.render_element(el, bodies=w.document.bodies, ground_body=getattr(w, "ground_body", None))
+            return json_safe(self._serialize_force_element(el))
+        if command == "create_bushing":
+            name = str(arguments["name"]).strip()
+            if not name:
+                raise ValueError("Force element name cannot be empty.")
+            if name in w.document.force_elements:
+                raise ValueError(f"Force element '{name}' already exists.")
+            body1_id = int(arguments["body1_id"])
+            body2_id = int(arguments["body2_id"])
+            self._validate_endpoint_body(body1_id)
+            self._validate_endpoint_body(body2_id)
+            frame_name = str(arguments["frame_name"])
+            world_f = self._resolve_single_element_frame(body1_id, body2_id, frame_name)
+            el = Bushing(
+                name=name,
+                body1_id=body1_id,
+                body2_id=body2_id,
+                frame=world_f,
+                translational_stiffness=arguments["translational_stiffness"],
+                translational_damping=arguments["translational_damping"],
+                rotational_stiffness=arguments["rotational_stiffness"],
+                rotational_damping=arguments["rotational_damping"],
+                preload_force=arguments.get("preload_force"),
+                preload_torque=arguments.get("preload_torque"),
+            )
+            capture_element_markers(el, self._endpoint_pose(body1_id), self._endpoint_pose(body2_id))
+            el.marker1_source = frame_name
+            el.marker2_source = frame_name
+            w.document.add_force_element(el)
+            if hasattr(w, "force_element_renderer") and w.force_element_renderer is not None:
+                w.force_element_renderer.render_element(el, bodies=w.document.bodies, ground_body=getattr(w, "ground_body", None))
+            return json_safe(self._serialize_force_element(el))
+        if command == "delete_force_element":
+            name = str(arguments["name"])
+            if name not in w.document.force_elements:
+                raise ValueError(f"Force element '{name}' does not exist.")
+            w.document.delete_force_element(name)
+            if hasattr(w, "force_element_renderer") and w.force_element_renderer is not None:
+                w.force_element_renderer.remove_element(name)
             return {"deleted": name}
         if command == "set_camera":
             views = {name: getattr(w, f"set_view_{name}") for name in (

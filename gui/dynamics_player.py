@@ -38,13 +38,14 @@ class DynamicsPlayer(QObject):
         return self.timer.isActive()
 
     def start(self, *, gravity=(0.0, 0.0, -9.81), dt=1e-3, rate=1.0, frame_ms=16,
-              duration_s=None, linear_solver="sparse", damping=0.0, include_loads=True):
+              duration_s=None, linear_solver="sparse", damping=0.0, include_loads=True,
+              implicit_theta=0.5):
         w = self.window
         doc = w.document
         if doc.state is None or not doc.bodies:
             raise ValueError("Load bodies before starting dynamics.")
-        if not doc.joints:
-            raise ValueError("Create joints before starting dynamics.")
+        if not doc.joints and not getattr(doc, "force_elements", None):
+            raise ValueError("Create joints or force elements before starting dynamics.")
         if not (0.0 < float(dt) <= 0.05):
             raise ValueError("dt must be in (0, 0.05] seconds.")
         self.stop("replaced")
@@ -66,13 +67,16 @@ class DynamicsPlayer(QObject):
             linear_solver=linear_solver,
             forces=list(doc.forces.values()) if include_loads else [],
             torques=list(doc.torques.values()) if include_loads else [],
+            force_elements=list(getattr(doc, "force_elements", {}).values()),
+            implicit_theta=float(implicit_theta),
         )
         started = time.perf_counter()
         snap = self.session.initialize()
         init_ms = (time.perf_counter() - started) * 1000.0
         self.config = dict(gravity=list(map(float, gravity)), dt=float(dt), rate=float(rate),
                            frame_ms=int(frame_ms), duration_s=duration_s,
-                           linear_solver=linear_solver, damping=float(damping))
+                           linear_solver=linear_solver, damping=float(damping),
+                           implicit_theta=float(implicit_theta))
         self.history = []
         self.e0 = snap.total_energy
         self.t = snap.t
@@ -81,6 +85,7 @@ class DynamicsPlayer(QObject):
         self.timer.start(int(frame_ms))
         return {"status": self.status, "init_ms": init_ms, "t": snap.t,
                 "kinetic_energy": snap.kinetic_energy, "potential_energy": snap.potential_energy,
+                "element_energy": snap.element_energy, "dissipated_energy": snap.dissipated_energy,
                 "movable_bodies": len(snap.poses)}
 
     def _tick(self):
@@ -96,11 +101,14 @@ class DynamicsPlayer(QObject):
             return
         self._apply(report)
         self.t = report.t
-        e = report.total_energy - report.external_work
+        e = report.total_energy + report.dissipated_energy - report.external_work
         if len(self.history) < self.MAX_HISTORY:
             self.history.append({
                 "t": report.t, "kinetic_energy": report.kinetic_energy,
-                "potential_energy": report.potential_energy, "total_energy": report.total_energy,
+                "potential_energy": report.potential_energy,
+                "element_energy": report.element_energy,
+                "dissipated_energy": report.dissipated_energy,
+                "total_energy": report.total_energy,
                 "energy_drift": e - self.e0,
                 "pos_drift": report.max_pos_drift_after, "vel_drift": report.max_vel_drift_after,
                 "steps": report.steps, "julia_ms": report.julia_wall_s * 1000.0,

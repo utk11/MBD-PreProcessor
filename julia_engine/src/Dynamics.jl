@@ -13,8 +13,94 @@ const BlasInt = LinearAlgebra.BlasInt
 
 export ExternalForceJL, ExternalTorqueJL, DynamicsParamsJL, DynamicsStateJL
 export DynamicsWorkspaceJL, DynamicsResultJL
+export FE_TSDA, FE_RSDA, FE_BUSHING, ForceElementJL, ForceElementOutputJL
+export make_tsda, make_rsda, make_bushing
 export make_dynamics_params, make_dynamics_state, make_dynamics
-export compute_energies, step_dynamics!
+export compute_energies, compute_element_energy, init_rsda_unwrap!, step_dynamics!
+
+const FE_TSDA    = Int32(0)
+const FE_RSDA    = Int32(1)
+const FE_BUSHING = Int32(2)
+
+struct ForceElementJL
+    etype::Int32
+    slot1::Int
+    slot2::Int
+    m1_origin::SVector{3,Float64}
+    m2_origin::SVector{3,Float64}
+    m1_R::SMatrix{3,3,Float64,9}
+    m2_R::SMatrix{3,3,Float64,9}
+    # RSDA right-handed orthonormal basis in marker frame: e1 x e2 = axis_local
+    axis_local::SVector{3,Float64}
+    e1_local::SVector{3,Float64}
+    e2_local::SVector{3,Float64}
+    # Scalar parameters (TSDA / RSDA)
+    k::Float64
+    c::Float64
+    free_val::Float64   # L0 for TSDA, theta0 for RSDA
+    preload::Float64    # f0 for TSDA, tau0 for RSDA
+    # Vector parameters (Bushing, expressed in marker1 frame)
+    kt::SVector{3,Float64}
+    ct::SVector{3,Float64}
+    kr::SVector{3,Float64}
+    cr::SVector{3,Float64}
+    preload_f::SVector{3,Float64}
+    preload_t::SVector{3,Float64}
+end
+
+struct ForceElementOutputJL
+    etype::Int32
+    deflection_scalar::Float64
+    deflection_trans::SVector{3,Float64}
+    deflection_rot::SVector{3,Float64}
+    force_magnitude::Float64
+    torque_magnitude::Float64
+    energy::Float64
+end
+
+mutable struct DenseImplicitCache
+    N::Int
+    A_raw::Matrix{Float64}
+    A_work::Matrix{Float64}
+    ipiv::Vector{BlasInt}
+    fact_mode::Int
+end
+
+mutable struct SparseImplicitCache
+    N::Int
+    Au::SparseMatrixCSC{Float64,Int}
+    diag_col_base::Vector{Int}
+    off_col_base::Vector{Int}
+    perm::Vector{Int}
+    perm_from_Au::Vector{Int}
+    chol_sparse::CHOLMOD.Sparse{Float64,Int}
+    chol_factor::CHOLMOD.Factor{Float64,Int}
+    chol_is_super::Bool
+    chol_beta::Vector{Float64}
+    chol_B::CHOLMOD.Dense{Float64}
+    chol_X::CHOLMOD.Dense{Float64}
+    chol_Xh::Base.RefValue{Ptr{CHOLMOD.cholmod_dense_struct}}
+    chol_Yh::Base.RefValue{Ptr{CHOLMOD.cholmod_dense_struct}}
+    chol_Eh::Base.RefValue{Ptr{CHOLMOD.cholmod_dense_struct}}
+    umf_A::Union{Nothing,SparseMatrixCSC{Float64,Int}}
+    umf_from_Au::Vector{Int}
+    umf_factor::Union{Nothing,SparseArrays.UMFPACK.UmfpackLU{Float64,Int}}
+    fact_mode::Int
+    symbolic_builds::Int
+    chol_refactors::Int
+    umf_refactors::Int
+end
+
+mutable struct ImplicitElementCache
+    n_mov::Int
+    N::Int
+    el_b1::Vector{Int}
+    el_b2::Vector{Int}
+    rhs::Vector{Float64}
+    du::Vector{Float64}
+    dense::Union{Nothing,DenseImplicitCache}
+    sparse::Union{Nothing,SparseImplicitCache}
+end
 
 struct ExternalForceJL
     slot::Int
@@ -40,6 +126,8 @@ mutable struct DynamicsParamsJL
     eps::Float64
     tol::Float64
     max_stab_iters::Int
+    force_elements::Vector{ForceElementJL}
+    implicit_theta::Float64
 end
 
 mutable struct DynamicsStateJL
@@ -47,6 +135,9 @@ mutable struct DynamicsStateJL
     omega::Vector{SVector{3,Float64}}
     t::Float64
     external_work::Float64
+    dissipated_energy::Float64
+    rsda_turns::Vector{Int}
+    rsda_prev_angle::Vector{Float64}
 end
 
 """
@@ -150,6 +241,13 @@ mutable struct DynamicsWorkspaceJL
     inv_Iw::Vector{SMatrix{3,3,Float64,9}}
     f_ext::Vector{SVector{3,Float64}}
     tau_ext::Vector{SVector{3,Float64}}
+    v_prev::Vector{SVector{3,Float64}}
+    omega_prev::Vector{SVector{3,Float64}}
+    # Force elements (nothing/empty when no elements exist)
+    has_elements::Bool
+    slot_to_mov::Vector{Int}
+    implicit_cache::Union{Nothing,ImplicitElementCache}
+    element_outputs::Vector{ForceElementOutputJL}
     # Reusable output containers (zero allocations in steady state)
     phases_s::Dict{String,Float64}
     poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
@@ -164,6 +262,8 @@ struct DynamicsResultJL
     steps::Int
     kinetic_energy::Float64
     potential_energy::Float64
+    element_energy::Float64
+    dissipated_energy::Float64
     external_work::Float64
     max_pos_drift_before::Float64
     max_pos_drift_after::Float64
@@ -177,6 +277,7 @@ struct DynamicsResultJL
     phases_s::Dict{String,Float64}
     poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
     velocities::Dict{Int,Tuple{SVector{3,Float64},SVector{3,Float64}}}
+    element_outputs::Vector{ForceElementOutputJL}
 end
 
 # ---------------------------------------------------------------------------
@@ -195,6 +296,8 @@ function make_dynamics_params(
     eps::Float64=1e-10,
     tol::Float64=1e-10,
     max_stab_iters::Int=5,
+    force_elements::Vector{ForceElementJL}=ForceElementJL[],
+    implicit_theta::Float64=0.5,
 )::DynamicsParamsJL
     n_slots = model.n_slots
     length(mass) == n_slots || throw(DimensionMismatch("mass length $(length(mass)) != n_slots $n_slots"))
@@ -242,11 +345,19 @@ function make_dynamics_params(
         inv_Ib[s] = iIb
     end
 
+    if !(isfinite(implicit_theta) && 0.5 <= implicit_theta <= 1.0)
+        throw(ArgumentError("implicit_theta must be in [0.5, 1.0] (got $implicit_theta)."))
+    end
+    for el in force_elements
+        _validate_force_element(el, n_slots, is_movable)
+    end
+
     return DynamicsParamsJL(
         m_clean, inv_m, Ib_clean, inv_Ib,
         gravity, forces, torques,
         linear_damping, angular_damping,
         eps, tol, max_stab_iters,
+        copy(force_elements), implicit_theta,
     )
 end
 
@@ -255,13 +366,17 @@ function make_dynamics_state(
     v::Union{Nothing,Vector{SVector{3,Float64}}}=nothing,
     omega::Union{Nothing,Vector{SVector{3,Float64}}}=nothing,
     t::Float64=0.0,
+    n_elements::Int=0,
 )::DynamicsStateJL
     z3 = zero(SVector{3,Float64})
     v_vec = v === nothing ? fill(z3, n_slots) : copy(v)
     w_vec = omega === nothing ? fill(z3, n_slots) : copy(omega)
     length(v_vec) == n_slots || throw(DimensionMismatch("v length != n_slots"))
     length(w_vec) == n_slots || throw(DimensionMismatch("omega length != n_slots"))
-    return DynamicsStateJL(v_vec, w_vec, t, 0.0)
+    return DynamicsStateJL(
+        v_vec, w_vec, t, 0.0, 0.0,
+        zeros(Int, n_elements), fill(NaN, n_elements),
+    )
 end
 
 function _build_component_dyn_cache(
@@ -387,7 +502,16 @@ function make_dynamics(
     state::Union{Nothing,DynamicsStateJL}=nothing,
 )::DynamicsWorkspaceJL
     n_slots = model.n_slots
-    st = state === nothing ? make_dynamics_state(n_slots) : state
+    n_el = length(params.force_elements)
+    st = state === nothing ? make_dynamics_state(n_slots; n_elements=n_el) : state
+    if length(st.rsda_turns) != n_el
+        resize!(st.rsda_turns, n_el)
+        fill!(st.rsda_turns, 0)
+    end
+    if length(st.rsda_prev_angle) != n_el
+        resize!(st.rsda_prev_angle, n_el)
+        fill!(st.rsda_prev_angle, NaN)
+    end
 
     # Collect all movable slots (from components + analysis_plan, excluding ground slot 1)
     slot_to_bid = zeros(Int, n_slots)
@@ -440,12 +564,26 @@ function make_dynamics(
     velocities = Dict{Int,Tuple{SVector{3,Float64},SVector{3,Float64}}}()
     sizehint!(velocities, max(length(all_bids), 1))
 
+    slot_to_mov = zeros(Int, n_slots)
+    for (idx, s) in enumerate(all_slots)
+        slot_to_mov[s] = idx
+    end
+    has_elements = n_el > 0
+    implicit_cache = has_elements ? _build_implicit_element_cache(length(all_slots), slot_to_mov, params.force_elements) : nothing
+    el_outputs = ForceElementOutputJL[_zero_element_output(el.etype) for el in params.force_elements]
+
     z33 = zero(SMatrix{3,3,Float64,9})
     return DynamicsWorkspaceJL(
         params, st, all_slots, all_bids, comp_caches,
         fill(z33, n_slots),
         fill(z3, n_slots),
         fill(z3, n_slots),
+        fill(z3, n_slots),
+        fill(z3, n_slots),
+        has_elements,
+        slot_to_mov,
+        implicit_cache,
+        el_outputs,
         phases_s, poses, velocities,
     )
 end
@@ -937,6 +1075,8 @@ end
         full_nz[p] = upper_nz[umf_from_Su[p]]
     end
 end
+
+include("ForceElements.jl")
 
 function _make_sparse_schur_cache(cc::ComponentDynCache)::SparseSchurCache
     m = cc.m
@@ -1459,6 +1599,10 @@ function step_dynamics!(
     torques = params.torques
     has_forces = !isempty(forces)
     has_torques = !isempty(torques)
+    has_elements = dyn.has_elements
+    theta_imp = params.implicit_theta
+    v_prev = dyn.v_prev
+    omega_prev = dyn.omega_prev
 
     # Invalidate cached Schur factors at the start of a new call (caller may have edited poses)
     @inbounds for ci in eachindex(comp_caches)
@@ -1484,45 +1628,56 @@ function step_dynamics!(
 
     for step in 1:nsteps
         # -----------------------------------------------------------------
-        # 1. Unconstrained velocity update: u* = u + h * M^-1 * f_ext
+        # 1. Unconstrained velocity update (and 1b linearly-implicit element solve)
         # -----------------------------------------------------------------
         t0 = trace_enabled ? time_ns() : UInt64(0)
-        @inbounds for s in all_slots
-            R = ws.rotation[s]
-            Rt = transpose(R)
-            Iw = R * I_body[s] * Rt
-            iIw = R * inv_I_body[s] * Rt
-            inv_Iw[s] = iIw
-            vs = state.v[s]
-            ws_v = state.omega[s]
-            f_ext[s] = mass[s] * g - c_lin * vs
-            tau_ext[s] = -cross(ws_v, Iw * ws_v) - c_ang * ws_v
-        end
-        if has_forces
-            @inbounds for ef in forces
-                s = ef.slot
-                if inv_mass[s] > 0.0
-                    rw = ws.rotation[s] * ef.local_point
-                    f_ext[s] = f_ext[s] + ef.force
-                    tau_ext[s] = tau_ext[s] + cross(rw, ef.force)
+        if !has_elements
+            @inbounds for s in all_slots
+                R = ws.rotation[s]
+                Rt = transpose(R)
+                Iw = R * I_body[s] * Rt
+                iIw = R * inv_I_body[s] * Rt
+                inv_Iw[s] = iIw
+                vs = state.v[s]
+                ws_v = state.omega[s]
+                f_ext[s] = mass[s] * g - c_lin * vs
+                tau_ext[s] = -cross(ws_v, Iw * ws_v) - c_ang * ws_v
+            end
+            if has_forces
+                @inbounds for ef in forces
+                    s = ef.slot
+                    if inv_mass[s] > 0.0
+                        rw = ws.rotation[s] * ef.local_point
+                        f_ext[s] = f_ext[s] + ef.force
+                        tau_ext[s] = tau_ext[s] + cross(rw, ef.force)
+                    end
                 end
             end
-        end
-        if has_torques
-            @inbounds for et in torques
-                s = et.slot
-                if inv_mass[s] > 0.0
-                    tau_ext[s] = tau_ext[s] + et.torque
+            if has_torques
+                @inbounds for et in torques
+                    s = et.slot
+                    if inv_mass[s] > 0.0
+                        tau_ext[s] = tau_ext[s] + et.torque
+                    end
                 end
             end
-        end
-        @inbounds for s in all_slots
-            state.v[s] = state.v[s] + (h * inv_mass[s]) * f_ext[s]
-            state.omega[s] = state.omega[s] + h * (inv_Iw[s] * tau_ext[s])
+            @inbounds for s in all_slots
+                state.v[s] = state.v[s] + (h * inv_mass[s]) * f_ext[s]
+                state.omega[s] = state.omega[s] + h * (inv_Iw[s] * tau_ext[s])
+            end
+        else
+            ok_imp, reason_imp = _step_implicit_elements!(ws, dyn, h, use_sparse)
+            linear_solves += 1
+            if !ok_imp
+                linear_failures += 1
+                failed = true
+                failure_reason = reason_imp
+            end
         end
         if trace_enabled
             t_unc_ns += time_ns() - t0
         end
+        failed && break
 
         # -----------------------------------------------------------------
         # 2. Velocity projection: (G M^-1 G' + eps*D) Lambda = -G u*
@@ -1595,13 +1750,26 @@ function step_dynamics!(
         # 3. Position integration: x <- x + h v+, R <- project_to_so3(exp(h w+) R)
         # -----------------------------------------------------------------
         t0 = trace_enabled ? time_ns() : UInt64(0)
-        @inbounds for s in all_slots
-            if has_forces
-                ws.trial_origin[s] = ws.origin[s]
-                ws.trial_rotation[s] = ws.rotation[s]
+        if !has_elements
+            @inbounds for s in all_slots
+                if has_forces
+                    ws.trial_origin[s] = ws.origin[s]
+                    ws.trial_rotation[s] = ws.rotation[s]
+                end
+                ws.origin[s] = ws.origin[s] + h * state.v[s]
+                ws.rotation[s] = project_to_so3(exp_so3(h * state.omega[s]) * ws.rotation[s])
             end
-            ws.origin[s] = ws.origin[s] + h * state.v[s]
-            ws.rotation[s] = project_to_so3(exp_so3(h * state.omega[s]) * ws.rotation[s])
+        else
+            @inbounds for s in all_slots
+                if has_forces
+                    ws.trial_origin[s] = ws.origin[s]
+                    ws.trial_rotation[s] = ws.rotation[s]
+                end
+                # Positions advance with u+ for every body (symplectic Euler);
+                # the element scheme in step 1b is built for this update.
+                ws.origin[s] = ws.origin[s] + h * state.v[s]
+                ws.rotation[s] = project_to_so3(exp_so3(h * state.omega[s]) * ws.rotation[s])
+            end
         end
         @inbounds for ci in eachindex(comp_caches)
             comp_caches[ci].factor_valid = false
@@ -1821,6 +1989,11 @@ function step_dynamics!(
             end
         end
 
+        if has_elements
+            _update_rsda_unwrap!(ws, dyn)
+            _accumulate_element_dissipation!(ws, dyn, h)
+        end
+
         state.t += h
         steps_done += 1
     end
@@ -1832,6 +2005,13 @@ function step_dynamics!(
     end
 
     ke, pe = finite ? compute_energies(ws, dyn) : (NaN, NaN)
+    el_energy = if !finite
+        NaN
+    elseif has_elements
+        _evaluate_element_outputs!(ws, dyn)
+    else
+        0.0
+    end
     _populate_outputs!(ws, dyn)
 
     phases = dyn.phases_s
@@ -1845,12 +2025,12 @@ function step_dynamics!(
     return DynamicsResultJL(
         finite, failed, failure_reason,
         state.t, steps_done,
-        ke, pe, state.external_work,
+        ke, pe, el_energy, state.dissipated_energy, state.external_work,
         max_pos_before, max_pos_after,
         max_vel_before, max_vel_after,
         stab_iters, linear_solves, linear_failures,
         linear_solver, wall_s, phases,
-        dyn.poses, dyn.velocities,
+        dyn.poses, dyn.velocities, dyn.element_outputs,
     )
 end
 

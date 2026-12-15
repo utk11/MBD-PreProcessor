@@ -84,6 +84,7 @@ from visualization.joint_renderer import JointRenderer
 from visualization.force_renderer import ForceRenderer
 from visualization.torque_renderer import TorqueRenderer
 from visualization.motor_renderer import MotorRenderer
+from visualization.force_element_renderer import ForceElementRenderer
 
 # Import export module
 from export.exporter import AssemblyExporter
@@ -243,6 +244,7 @@ class MainWindow(QMainWindow):
         self.force_renderer = ForceRenderer(self.display)
         self.torque_renderer = TorqueRenderer(self.display)
         self.motor_renderer = MotorRenderer(self.display)
+        self.force_element_renderer = ForceElementRenderer(self.display)
         
         # Create world frame at origin
         self.world_frame = Frame(name="World Frame")
@@ -567,6 +569,8 @@ class MainWindow(QMainWindow):
         self.force_renderer.clear_all()
         self.torques.clear()
         self.torque_renderer.clear_all_torques()
+        self.document.force_elements.clear()
+        self.force_element_renderer.clear()
         self.last_face_selection = None
         self.last_edge_selection = None
         self.last_vertex_selection = None
@@ -631,6 +635,7 @@ class MainWindow(QMainWindow):
         self.body_renderer.set_unit_scale(unit_scale)
         self.force_renderer.set_unit_scale(unit_scale)
         self.torque_renderer.set_unit_scale(unit_scale)
+        self.force_element_renderer.set_unit_scale(unit_scale)
         self.vertex_renderer.set_unit_scale(unit_scale)
         self.viewer_3d.set_unit_scale(unit_scale)
 
@@ -741,6 +746,8 @@ class MainWindow(QMainWindow):
             self.force_renderer.render_force(force)
         for torque in self.torques.values():
             self.torque_renderer.render_torque(torque)
+        for el in self.document.force_elements.values():
+            self.force_element_renderer.render_element(el, bodies=self.bodies, ground_body=self.ground_body)
         self.body_tree.update_frames(self.created_frames.values())
         self.body_tree.update_joints_list(self.joints.values())
         self.body_tree.update_forces_list(self.forces.values())
@@ -844,6 +851,12 @@ class MainWindow(QMainWindow):
         """Follow a committed pose. The reference frame itself is not rewritten."""
         self._sync_highlight_transforms(body_id)
         self._sync_body_attached_frames(body_id, update_viewer=False)
+        for el_name in self.document.force_elements_by_body.get(int(body_id), ()):
+            el = self.document.force_elements.get(el_name)
+            if el is not None:
+                self.force_element_renderer.render_element(
+                    el, bodies=self.bodies, ground_body=self.ground_body, update_viewer=False
+                )
         if self.selected_body_id != body_id:
             return
         body = self.document.body_by_id(body_id)
@@ -868,7 +881,11 @@ class MainWindow(QMainWindow):
             self.joint_renderer.render_joint(
                 joint, bodies=self.bodies, ground_body=self.ground_body, update_viewer=False
             )
-        if self.joints:
+        for el in self.document.force_elements.values():
+            self.force_element_renderer.render_element(
+                el, bodies=self.bodies, ground_body=self.ground_body, update_viewer=False
+            )
+        if self.joints or self.document.force_elements:
             self.display.Context.UpdateCurrentViewer()
         highlighted = self.body_renderer.currently_highlighted_id
         if highlighted is not None and self.body_renderer.com_marker_visible:
@@ -1429,6 +1446,8 @@ class MainWindow(QMainWindow):
             self.force_renderer.remove_force(name)
         for name in change.deleted_torques:
             self.torque_renderer.remove_torque(name)
+        for name in change.deleted_force_elements:
+            self.force_element_renderer.remove_element(name)
         for body_id, frame_name in local_frames:
             self.frame_renderer.remove_frame(frame_name)
             self.body_renderer.remove_body(body_id)

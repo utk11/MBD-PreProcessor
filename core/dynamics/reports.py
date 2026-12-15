@@ -21,14 +21,18 @@ class DynamicsSnapshot:
     kinetic_energy: float
     potential_energy: float
     external_work: float = 0.0
+    element_energy: float = 0.0
+    dissipated_energy: float = 0.0
     poses: Dict[int, Tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
     velocities: Dict[int, Tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
     max_pos_drift_after: float = 0.0
     max_vel_drift_after: float = 0.0
+    element_outputs: List[Dict[str, object]] = field(default_factory=list)
+    element_unwrap: List[Dict[str, object]] = field(default_factory=list)
 
     @property
     def total_energy(self) -> float:
-        return self.kinetic_energy + self.potential_energy
+        return self.kinetic_energy + self.potential_energy + self.element_energy
 
 
 @dataclass
@@ -43,6 +47,8 @@ class DynamicsReport:
     kinetic_energy: float = 0.0
     potential_energy: float = 0.0
     external_work: float = 0.0
+    element_energy: float = 0.0
+    dissipated_energy: float = 0.0
     max_pos_drift_before: float = 0.0
     max_pos_drift_after: float = 0.0
     max_vel_drift_before: float = 0.0
@@ -57,10 +63,11 @@ class DynamicsReport:
     poses: Dict[int, Tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
     velocities: Dict[int, Tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
     trajectory: List[DynamicsSnapshot] = field(default_factory=list)
+    element_outputs: List[Dict[str, object]] = field(default_factory=list)
 
     @property
     def total_energy(self) -> float:
-        return self.kinetic_energy + self.potential_energy
+        return self.kinetic_energy + self.potential_energy + self.element_energy
 
 
 def commit_poses(
