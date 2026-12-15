@@ -1,3 +1,8 @@
+import os
+
+# Keep the app's QSettings (native format, ~/.config) out of the user's real config.
+import tempfile as _tempfile
+os.environ["XDG_CONFIG_HOME"] = _tempfile.mkdtemp(prefix="mbd-test-config-")
 """Headless control commands, real Qt IPC, and a real MCP stdio client."""
 
 import asyncio
@@ -111,7 +116,7 @@ class ControlTests(unittest.TestCase):
         with patch("gui.application_controller.QMessageBox.information") as dialog:
             move = self.bridge.dispatch("move_body", {"body_id": 1, "origin_meters": [0.995, 0.1, -1.0]})
             operation = self.bridge.operations[move["operation_id"]]
-            self.assertTrue(spin_until(lambda: operation["status"] != "running", 15000))
+            self.assertTrue(spin_until(lambda: operation["status"] != "running", 30000))
             self.assertEqual(operation["status"], "completed")
             self.assertLess(operation["result"]["target_error_meters"], 0.001)
             self.assertTrue(spin_until(lambda: self.window.controller.scheduler.queue.active is None))

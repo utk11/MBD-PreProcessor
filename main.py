@@ -34,10 +34,12 @@ def _ensure_pyside6_qt_plugins() -> None:
 
 _ensure_pyside6_qt_plugins()
 
-from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
-                                QFileDialog, QMenuBar, QMessageBox, QSplitter, QDialog, QLabel)
-from PySide6.QtCore import Qt, QTimer, QThread, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QToolButton, QMenu,
+    QFileDialog, QMenuBar, QMessageBox, QSplitter, QDialog, QLabel,
+)
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QSettings
+from PySide6.QtGui import QAction, QKeySequence
 from typing import List, Optional, Dict, Tuple
 import numpy as np
 
@@ -51,6 +53,7 @@ load_backend('pyside6')
 from core.step_parser import StepParser
 from core.data_structures import RigidBody, Frame, Joint, JointType, Force, Torque, MotorType, State, Pose
 from core.assembly_document import AssemblyDocument
+from core.force_elements import Bushing, SpringDamper, TorsionalSpringDamper
 from core.joint_factory import AXIAL_JOINTS, JointFrameOption, axis_alignment, make_joint
 from core.transforms import attachment_reference_frame, attachment_world_frame, body_world_frame
 from core.physics_calculator import PhysicsCalculator
@@ -73,6 +76,15 @@ from gui.torque_dialog import TorqueDialog
 from gui.motor_dialog import MotorDialog
 from gui.application_controller import ApplicationController
 from gui.solver_selector import SolverSelector
+from gui.dynamics_player import DynamicsPlayer
+from gui.simulation_settings_dock import SimulationSettingsDock
+from gui.julia_console import JuliaConsoleDock
+from gui.force_element_dialogs import (
+    BushingDialog,
+    SpringDamperDialog,
+    TorsionalSpringDialog,
+)
+from gui import force_element_actions as fe_actions
 
 # Import visualization modules
 from visualization.body_renderer import BodyRenderer
@@ -173,7 +185,16 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Multi-Body Dynamics Preprocessor")
-        self.setGeometry(100, 100, 1200, 800)
+        self.setGeometry(100, 100, 1400, 850)
+        self._default_left_width = 220
+        self._default_right_width = 280
+        self._last_left_width = self._default_left_width
+        self._last_right_width = self._default_right_width
+        self._initial_layout_applied = False
+        self._saved_splitter_sizes: Optional[List[int]] = None
+        self._editing_actions: List[QAction] = []
+        self._dynamics_error_box: Optional[QMessageBox] = None
+        self._last_dynamics_error: str = ""
         
         # Create menu bar
         self.create_menu_bar()
@@ -185,27 +206,33 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         
         # Create main horizontal splitter (left + middle + right)
-        main_splitter = QSplitter(Qt.Horizontal)
+        self.main_splitter = QSplitter(Qt.Horizontal)
+        self.main_splitter.setChildrenCollapsible(True)
         
         # Create body tree widget (left panel)
         self.body_tree = BodyTreeWidget()
-        main_splitter.addWidget(self.body_tree)
+        self.main_splitter.addWidget(self.body_tree)
         
         # Create 3D viewer (middle panel) with click selection
         self.viewer_3d = SelectableViewer3d(central_widget)
-        main_splitter.addWidget(self.viewer_3d)
+        self.viewer_3d.setMinimumWidth(320)
+        self.main_splitter.addWidget(self.viewer_3d)
         
         # Create property panel (right panel)
         self.property_panel = PropertyPanel()
-        main_splitter.addWidget(self.property_panel)
+        self.main_splitter.addWidget(self.property_panel)
         
-        # Set splitter proportions: 15% left, 65% viewer, 20% right
-        main_splitter.setStretchFactor(0, 15)  # Left panel (15%)
-        main_splitter.setStretchFactor(1, 65)  # Viewer (65%)
-        main_splitter.setStretchFactor(2, 20)  # Right panel (20%)
+        # Viewer gets dominant stretch; side panels stay compact and collapsible
+        self.main_splitter.setCollapsible(0, True)
+        self.main_splitter.setCollapsible(1, False)
+        self.main_splitter.setCollapsible(2, True)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(2, 0)
+        self.main_splitter.splitterMoved.connect(self._on_splitter_moved)
         
         # Add splitter to layout
-        layout.addWidget(main_splitter)
+        layout.addWidget(self.main_splitter)
         
         # Initialize the display
         self.display = self.viewer_3d._display
@@ -335,6 +362,11 @@ class MainWindow(QMainWindow):
         # Connect tree torque selection
         self.body_tree.torque_selected.connect(self.on_torque_selected)
         self.body_tree.delete_torque_requested.connect(self.on_torque_deleted)
+
+        # Connect tree force element (springs, dampers, bushings) selection/edit/delete
+        self.body_tree.force_element_selected.connect(self.on_force_element_selected)
+        self.body_tree.edit_force_element_requested.connect(self.on_force_element_edit)
+        self.body_tree.delete_force_element_requested.connect(self.on_force_element_deleted)
         
         # Store unit scale
         self.unit_scale = 1.0
@@ -345,17 +377,177 @@ class MainWindow(QMainWindow):
         self.controller = ApplicationController(self)
         self.controller.attach_viewer()
         self.controller.scheduler.shutdown_finished.connect(self._finish_close_if_ready)
+
+        # Forward-dynamics player owned by the main window (shared with control bridge)
+        self.dynamics_player = DynamicsPlayer(self)
+        self.dynamics_player.state_changed.connect(self._on_dynamics_state_changed)
+        self.dynamics_player.frame_updated.connect(self._on_dynamics_frame_updated)
+        self.dynamics_player.error_occurred.connect(self._on_dynamics_error)
+
+        # Docks (Simulation Settings & Julia Console, both hidden by default)
+        self.sim_settings_dock = SimulationSettingsDock(self)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.sim_settings_dock)
+        self.sim_settings_dock.hide()
+        self.sim_settings_dock.settings_changed.connect(self._on_sim_settings_changed)
+        self.sim_settings_dock.visibilityChanged.connect(self._sync_sim_settings_toggle)
+
+        self.julia_console_dock = JuliaConsoleDock(
+            self,
+            pause_simulation=self._pause_sim_for_console,
+            resume_simulation=self._resume_sim_after_console,
+        )
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.julia_console_dock)
+        self.julia_console_dock.hide()
+        self.julia_console_dock.visibilityChanged.connect(self._sync_julia_console_toggle)
+
+        self.create_simulation_toolbar()
         self.create_solver_toolbar()
+        self._restore_ui_settings()
+        self._apply_initial_splitter_sizes()
 
         print("Application initialized successfully!")
         print("Viewer ready. Use File > Open to load a STEP file.")
         print("Mouse controls: Left-click/drag on body to select & move (in Body mode); Right-drag to rotate view; Middle-drag to pan; Wheel to zoom.")
         print("View menu: snap to Top/Bottom/Front/Back/Left/Right or Isometric views.")
 
+    def _ui_settings(self) -> QSettings:
+        return QSettings("MBD-PreProcessor", "MBD-PreProcessor")
+
+    def _save_ui_settings(self) -> None:
+        try:
+            settings = self._ui_settings()
+            sizes = self.main_splitter.sizes()
+            if len(sizes) == 3 and sum(sizes) > 0:
+                settings.setValue("splitter/sizes", [int(s) for s in sizes])
+            settings.setValue("panels/model_tree_visible", bool(self.body_tree.isVisible()))
+            settings.setValue("panels/properties_visible", bool(self.property_panel.isVisible()))
+        except Exception:
+            pass
+
+    def _restore_ui_settings(self) -> None:
+        settings = self._ui_settings()
+        tree_vis = settings.value("panels/model_tree_visible", True, type=bool)
+        prop_vis = settings.value("panels/properties_visible", True, type=bool)
+        raw_sizes = settings.value("splitter/sizes", None)
+        parsed_sizes: Optional[List[int]] = None
+        if isinstance(raw_sizes, (list, tuple)) and len(raw_sizes) == 3:
+            try:
+                vals = [int(v) for v in raw_sizes]
+                if all(v >= 0 for v in vals) and vals[1] > 0:
+                    parsed_sizes = vals
+            except (TypeError, ValueError):
+                parsed_sizes = None
+        self._saved_splitter_sizes = parsed_sizes
+        if parsed_sizes:
+            if parsed_sizes[0] > 0:
+                self._last_left_width = parsed_sizes[0]
+            if parsed_sizes[2] > 0:
+                self._last_right_width = parsed_sizes[2]
+
+        self.body_tree.setVisible(bool(tree_vis))
+        self.property_panel.setVisible(bool(prop_vis))
+        self.show_model_tree_action.blockSignals(True)
+        self.show_model_tree_action.setChecked(bool(tree_vis))
+        self.show_model_tree_action.blockSignals(False)
+        self.show_properties_action.blockSignals(True)
+        self.show_properties_action.setChecked(bool(prop_vis))
+        self.show_properties_action.blockSignals(False)
+
+    def _apply_initial_splitter_sizes(self) -> None:
+        total = max(self.main_splitter.width(), self.width(), 900)
+        tree_vis = self.body_tree.isVisible()
+        prop_vis = self.property_panel.isVisible()
+        if self._saved_splitter_sizes is not None:
+            left = self._saved_splitter_sizes[0] if tree_vis else 0
+            right = self._saved_splitter_sizes[2] if prop_vis else 0
+        else:
+            left = self._default_left_width if tree_vis else 0
+            right = self._default_right_width if prop_vis else 0
+        mid = max(320, total - left - right)
+        self.main_splitter.setSizes([int(left), int(mid), int(right)])
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._initial_layout_applied:
+            self._initial_layout_applied = True
+            self._apply_initial_splitter_sizes()
+            QTimer.singleShot(0, self._apply_initial_splitter_sizes)
+
+    def _on_splitter_moved(self, _pos: int, _index: int) -> None:
+        sizes = self.main_splitter.sizes()
+        if len(sizes) != 3:
+            return
+        if sizes[0] > 0:
+            self._last_left_width = sizes[0]
+        if sizes[2] > 0:
+            self._last_right_width = sizes[2]
+        tree_open = self.body_tree.isVisible() and sizes[0] > 0
+        prop_open = self.property_panel.isVisible() and sizes[2] > 0
+        self.show_model_tree_action.blockSignals(True)
+        self.show_model_tree_action.setChecked(tree_open)
+        self.show_model_tree_action.blockSignals(False)
+        self.show_properties_action.blockSignals(True)
+        self.show_properties_action.setChecked(prop_open)
+        self.show_properties_action.blockSignals(False)
+
+    def _toggle_model_tree(self, checked: bool) -> None:
+        sizes = self.main_splitter.sizes()
+        if checked:
+            self.body_tree.setVisible(True)
+            sizes = self.main_splitter.sizes()
+            if len(sizes) == 3 and sizes[0] == 0:
+                left = max(self._last_left_width, self._default_left_width)
+                total = max(sum(sizes), self.width(), 900)
+                right = sizes[2] if self.property_panel.isVisible() else 0
+                self.main_splitter.setSizes([left, max(320, total - left - right), right])
+        else:
+            if len(sizes) == 3 and sizes[0] > 0:
+                self._last_left_width = sizes[0]
+            self.body_tree.setVisible(False)
+
+    def _toggle_properties_panel(self, checked: bool) -> None:
+        sizes = self.main_splitter.sizes()
+        if checked:
+            self.property_panel.setVisible(True)
+            sizes = self.main_splitter.sizes()
+            if len(sizes) == 3 and sizes[2] == 0:
+                right = max(self._last_right_width, self._default_right_width)
+                total = max(sum(sizes), self.width(), 900)
+                left = sizes[0] if self.body_tree.isVisible() else 0
+                self.main_splitter.setSizes([left, max(320, total - left - right), right])
+        else:
+            if len(sizes) == 3 and sizes[2] > 0:
+                self._last_right_width = sizes[2]
+            self.property_panel.setVisible(False)
+
+    def _toggle_sim_settings_dock(self, checked: bool) -> None:
+        self.sim_settings_dock.setVisible(bool(checked))
+
+    def _sync_sim_settings_toggle(self, visible: bool) -> None:
+        for act in (self.show_sim_settings_action, self.sim_settings_toolbar_action):
+            if act is not None:
+                act.blockSignals(True)
+                act.setChecked(bool(visible))
+                act.blockSignals(False)
+
+    def _toggle_julia_console(self, checked: bool) -> None:
+        self.julia_console_dock.setVisible(bool(checked))
+
+    def _sync_julia_console_toggle(self, visible: bool) -> None:
+        self.show_julia_console_action.blockSignals(True)
+        self.show_julia_console_action.setChecked(bool(visible))
+        self.show_julia_console_action.blockSignals(False)
+
     def closeEvent(self, event):
         """Keep Qt worker owners alive until active work and cleanup finish."""
         if not self._close_requested:
             self._close_requested = True
+            self._save_ui_settings()
+            if getattr(self, "dynamics_player", None) is not None:
+                self.dynamics_player.stop()
+                self.dynamics_player.release()
+            if getattr(self, "julia_console_dock", None) is not None:
+                self.julia_console_dock.shutdown()
             if getattr(self, "control_bridge", None) is not None:
                 self.control_bridge.close()
             self._drag_update_timer.stop()
@@ -381,22 +573,22 @@ class MainWindow(QMainWindow):
         file_menu = menubar.addMenu("File")
 
         # Open action
-        open_action = QAction("Open STEP File...", self)
-        open_action.setShortcut("Ctrl+O")
-        open_action.triggered.connect(self.open_step_file)
-        file_menu.addAction(open_action)
+        self.open_action = QAction("Open STEP File...", self)
+        self.open_action.setShortcut("Ctrl+O")
+        self.open_action.triggered.connect(self.open_step_file)
+        file_menu.addAction(self.open_action)
         
         # Save Project action
-        save_project_action = QAction("Save Project...", self)
-        save_project_action.setShortcut("Ctrl+S")
-        save_project_action.triggered.connect(self.save_project)
-        file_menu.addAction(save_project_action)
+        self.save_project_action = QAction("Save Project...", self)
+        self.save_project_action.setShortcut("Ctrl+S")
+        self.save_project_action.triggered.connect(self.save_project)
+        file_menu.addAction(self.save_project_action)
         
         # Load Project action
-        load_project_action = QAction("Load Project...", self)
-        load_project_action.setShortcut("Ctrl+L")
-        load_project_action.triggered.connect(self.load_project)
-        file_menu.addAction(load_project_action)
+        self.load_project_action = QAction("Load Project...", self)
+        self.load_project_action.setShortcut("Ctrl+L")
+        self.load_project_action.triggered.connect(self.load_project)
+        file_menu.addAction(self.load_project_action)
 
         # Separator
         file_menu.addSeparator()
@@ -410,37 +602,101 @@ class MainWindow(QMainWindow):
         # Assembly menu
         assembly_menu = menubar.addMenu("Assembly")
         
-        create_joint_action = QAction("Create Joint...", self)
-        create_joint_action.triggered.connect(self.create_joint)
-        assembly_menu.addAction(create_joint_action)
+        self.create_joint_action = QAction("Create Joint...", self)
+        self.create_joint_action.triggered.connect(self.create_joint)
+        assembly_menu.addAction(self.create_joint_action)
 
-        solve_assembly_action = QAction("Solve Assembly", self)
-        solve_assembly_action.setShortcut("Ctrl+K")
-        solve_assembly_action.triggered.connect(self.solve_assembly)
-        assembly_menu.addAction(solve_assembly_action)
+        self.solve_assembly_action = QAction("Solve Assembly", self)
+        self.solve_assembly_action.setShortcut("Ctrl+K")
+        self.solve_assembly_action.triggered.connect(self.solve_assembly)
+        assembly_menu.addAction(self.solve_assembly_action)
         
         assembly_menu.addSeparator()
         
-        add_motor_action = QAction("Add Motor to Joint...", self)
-        add_motor_action.triggered.connect(self.add_motor_to_joint)
-        assembly_menu.addAction(add_motor_action)
+        self.add_motor_action = QAction("Add Motor to Joint...", self)
+        self.add_motor_action.triggered.connect(self.add_motor_to_joint)
+        assembly_menu.addAction(self.add_motor_action)
         
-        remove_motor_action = QAction("Remove Motor from Joint...", self)
-        remove_motor_action.triggered.connect(self.remove_motor_from_joint)
-        assembly_menu.addAction(remove_motor_action)
+        self.remove_motor_action = QAction("Remove Motor from Joint...", self)
+        self.remove_motor_action.triggered.connect(self.remove_motor_from_joint)
+        assembly_menu.addAction(self.remove_motor_action)
         
         assembly_menu.addSeparator()
         
-        add_force_action = QAction("Add Force...", self)
-        add_force_action.triggered.connect(self.add_force)
-        assembly_menu.addAction(add_force_action)
+        self.add_force_action = QAction("Add Force...", self)
+        self.add_force_action.triggered.connect(self.add_force)
+        assembly_menu.addAction(self.add_force_action)
         
-        add_torque_action = QAction("Add Torque...", self)
-        add_torque_action.triggered.connect(self.add_torque)
-        assembly_menu.addAction(add_torque_action)
+        self.add_torque_action = QAction("Add Torque...", self)
+        self.add_torque_action.triggered.connect(self.add_torque)
+        assembly_menu.addAction(self.add_torque_action)
+
+        assembly_menu.addSeparator()
+
+        self.add_spring_damper_action = QAction("Add Spring-Damper...", self)
+        self.add_spring_damper_action.triggered.connect(lambda: self.add_spring_damper())
+        assembly_menu.addAction(self.add_spring_damper_action)
+
+        self.add_torsional_spring_action = QAction("Add Torsional Spring...", self)
+        self.add_torsional_spring_action.triggered.connect(lambda: self.add_torsional_spring())
+        assembly_menu.addAction(self.add_torsional_spring_action)
+
+        self.add_bushing_action = QAction("Add Bushing...", self)
+        self.add_bushing_action.triggered.connect(lambda: self.add_bushing())
+        assembly_menu.addAction(self.add_bushing_action)
+
+        # Simulation menu
+        self.simulation_menu = menubar.addMenu("Simulation")
+
+        self.sim_play_pause_action = QAction("Play", self)
+        self.sim_play_pause_action.setShortcut(QKeySequence(Qt.Key_Space))
+        self.sim_play_pause_action.setShortcutContext(Qt.WindowShortcut)
+        self.sim_play_pause_action.setToolTip("Play or pause forward dynamics (Space)")
+        self.sim_play_pause_action.triggered.connect(self.toggle_play_pause_simulation)
+        self.simulation_menu.addAction(self.sim_play_pause_action)
+
+        self.sim_step_action = QAction("Step", self)
+        self.sim_step_action.setToolTip("Advance simulation by one frame while paused")
+        self.sim_step_action.triggered.connect(self.step_simulation)
+        self.simulation_menu.addAction(self.sim_step_action)
+
+        self.sim_reset_action = QAction("Reset", self)
+        self.sim_reset_action.setToolTip("Restore body poses from the last simulation start")
+        self.sim_reset_action.triggered.connect(self.reset_simulation)
+        self.simulation_menu.addAction(self.sim_reset_action)
+
+        self.simulation_menu.addSeparator()
+
+        self.show_sim_settings_action = QAction("Simulation Settings", self)
+        self.show_sim_settings_action.setCheckable(True)
+        self.show_sim_settings_action.setChecked(False)
+        self.show_sim_settings_action.toggled.connect(self._toggle_sim_settings_dock)
+        self.simulation_menu.addAction(self.show_sim_settings_action)
+        self.sim_settings_toolbar_action = self.show_sim_settings_action
 
         # View menu
         view_menu = menubar.addMenu("View")
+
+        self.show_model_tree_action = QAction("Show Model Tree", self)
+        self.show_model_tree_action.setCheckable(True)
+        self.show_model_tree_action.setChecked(True)
+        self.show_model_tree_action.toggled.connect(self._toggle_model_tree)
+        view_menu.addAction(self.show_model_tree_action)
+
+        self.show_properties_action = QAction("Show Properties", self)
+        self.show_properties_action.setCheckable(True)
+        self.show_properties_action.setChecked(True)
+        self.show_properties_action.toggled.connect(self._toggle_properties_panel)
+        view_menu.addAction(self.show_properties_action)
+
+        self.show_julia_console_action = QAction("Julia Console", self)
+        self.show_julia_console_action.setCheckable(True)
+        self.show_julia_console_action.setChecked(False)
+        self.show_julia_console_action.setShortcut(QKeySequence("Ctrl+`"))
+        self.show_julia_console_action.toggled.connect(self._toggle_julia_console)
+        view_menu.addAction(self.show_julia_console_action)
+
+        view_menu.addSeparator()
         
         # Use full QAction for clarity and future shortcuts
         top_act = QAction("Top (+Z)", self)
@@ -494,16 +750,70 @@ class MainWindow(QMainWindow):
         debug_menu = menubar.addMenu("Debug")
         
         # Test Joint action
-        test_joint_action = QAction("Create Test Joint", self)
-        test_joint_action.triggered.connect(self.create_test_joint)
-        debug_menu.addAction(test_joint_action)
+        self.test_joint_action = QAction("Create Test Joint", self)
+        self.test_joint_action.triggered.connect(self.create_test_joint)
+        debug_menu.addAction(self.test_joint_action)
+
+        self._editing_actions = [
+            self.open_action,
+            self.load_project_action,
+            self.create_joint_action,
+            self.solve_assembly_action,
+            self.add_motor_action,
+            self.remove_motor_action,
+            self.add_force_action,
+            self.add_torque_action,
+            self.add_spring_damper_action,
+            self.add_torsional_spring_action,
+            self.add_bushing_action,
+            self.test_joint_action,
+        ]
+
+    def create_simulation_toolbar(self):
+        """Top toolbar for forward-dynamics playback, readouts, settings, and force elements."""
+        tb = self.addToolBar("Simulation")
+        tb.setObjectName("simulationToolbar")
+        tb.setMovable(False)
+        self.simulation_toolbar = tb
+
+        tb.addAction(self.sim_play_pause_action)
+        tb.addAction(self.sim_step_action)
+        tb.addAction(self.sim_reset_action)
+        tb.addSeparator()
+
+        self.sim_time_label = QLabel(" t = 0.000 s ", tb)
+        self.sim_rtf_label = QLabel(" RT: — ", tb)
+        self.sim_energy_label = QLabel(" ΔE: — ", tb)
+        self.sim_drift_label = QLabel(" |r|: — ", tb)
+        for lbl in (
+            self.sim_time_label,
+            self.sim_rtf_label,
+            self.sim_energy_label,
+            self.sim_drift_label,
+        ):
+            lbl.setStyleSheet("font-family: monospace; padding: 0 4px;")
+            tb.addWidget(lbl)
+
+        tb.addSeparator()
+        tb.addAction(self.show_sim_settings_action)
+        tb.addSeparator()
+
+        self.add_element_button = QToolButton(tb)
+        self.add_element_button.setText("Add Element")
+        self.add_element_button.setPopupMode(QToolButton.InstantPopup)
+        element_menu = QMenu(self.add_element_button)
+        element_menu.addAction(self.add_spring_damper_action)
+        element_menu.addAction(self.add_torsional_spring_action)
+        element_menu.addAction(self.add_bushing_action)
+        self.add_element_button.setMenu(element_menu)
+        tb.addWidget(self.add_element_button)
 
     def create_solver_toolbar(self):
         """Keep the active method visible while comparing drag responsiveness."""
         solver_toolbar = self.addToolBar("Solver")
         solver_toolbar.setObjectName("solverToolbar")
         solver_toolbar.setMovable(False)
-        solver_toolbar.addWidget(QLabel("  Linear solver: ", solver_toolbar))
+        solver_toolbar.addWidget(QLabel("  Drag solver: ", solver_toolbar))
         self.solver_selector = SolverSelector(solver_toolbar)
         solver_toolbar.addWidget(self.solver_selector)
         self.solver_selector.currentIndexChanged.connect(
@@ -552,6 +862,10 @@ class MainWindow(QMainWindow):
 
     def _clear_ui_for_new_load(self):
         """Clear all previous data (called on main thread before starting load)."""
+        if getattr(self, "dynamics_player", None) is not None:
+            self.dynamics_player.stop("idle")
+            self.dynamics_player.release()
+            self.dynamics_player.initial_poses.clear()
         self.body_renderer.clear_all()
         self.face_renderer.clear_highlight()
         self.edge_renderer.clear_highlight()
@@ -752,6 +1066,7 @@ class MainWindow(QMainWindow):
         self.body_tree.update_joints_list(self.joints.values())
         self.body_tree.update_forces_list(self.forces.values())
         self.body_tree.update_torques_list(self.torques.values())
+        self.body_tree.update_force_elements_list(self.document.force_elements.values())
         if not notify:
             return
         if notes:
@@ -800,6 +1115,9 @@ class MainWindow(QMainWindow):
 
     def on_body_drag_start(self, body_id: int):
         """Called when the user starts dragging a body in the viewer."""
+        if getattr(self, "dynamics_player", None) is not None and self.dynamics_player.running:
+            self.statusBar().showMessage("Simulation running — pause playback before dragging bodies", 4000)
+            return
         print(f"Drag started on body {body_id}")
         self.on_body_selected(body_id)
         self._dragging_body_ref = next((b for b in self.bodies if b.id == body_id), None)
@@ -1384,9 +1702,15 @@ class MainWindow(QMainWindow):
         """Handle frame deletion request"""
         print(f"Deleting frame: {frame_name}")
         if frame_name in self.created_frames:
+            dependent_els = self.document.force_elements_using_frame(frame_name)
+            for el_name in dependent_els:
+                self.force_element_renderer.remove_element(el_name)
             self.frame_renderer.remove_frame(frame_name)
             self.document.delete_frame(frame_name)
             self.body_tree.update_frames(self.created_frames.values())
+            if dependent_els:
+                self.body_tree.update_force_elements_list(self.document.force_elements.values())
+                self.dynamics_player.mark_session_dirty()
             # Clear property panel
             self.property_panel.show_no_selection()
     
@@ -1464,6 +1788,8 @@ class MainWindow(QMainWindow):
         self.body_tree.update_joints_list(self.joints.values())
         self.body_tree.update_forces_list(self.forces.values())
         self.body_tree.update_torques_list(self.torques.values())
+        self.body_tree.update_force_elements_list(self.document.force_elements.values())
+        self.dynamics_player.mark_session_dirty()
         if self.controller.coordinator is not None:
             self.controller.coordinator.forget(change.deleted_body_ids)
         self.controller.on_topology_changed()
@@ -1994,6 +2320,294 @@ class MainWindow(QMainWindow):
                 
                 print(f"Torque '{torque_name}' deleted.")
 
+    # ------------------------------------------------------------------
+    # Simulation playback & console coordination
+    # ------------------------------------------------------------------
+
+    def _set_editing_enabled(self, enabled: bool) -> None:
+        for action in self._editing_actions:
+            action.setEnabled(bool(enabled))
+        if hasattr(self, "add_element_button"):
+            self.add_element_button.setEnabled(bool(enabled))
+        if hasattr(self, "viewer_3d") and self.viewer_3d is not None:
+            self.viewer_3d.dragging_enabled = bool(enabled)
+        if hasattr(self, "body_tree") and self.body_tree is not None:
+            self.body_tree.set_editing_enabled(bool(enabled))
+        if hasattr(self, "property_panel") and self.property_panel is not None:
+            self.property_panel.set_editing_enabled(bool(enabled))
+
+    def toggle_play_pause_simulation(self):
+        """Play/Pause toggle bound to toolbar button, Simulation menu, and Space."""
+        if self.dynamics_player.running:
+            self.pause_simulation()
+        else:
+            self.play_simulation()
+
+    def play_simulation(self):
+        settings = self.sim_settings_dock.get_settings()
+        try:
+            if self.dynamics_player.paused:
+                self.dynamics_player.resume(settings=settings)
+            else:
+                self.dynamics_player.start(**settings)
+        except Exception as exc:
+            self._on_dynamics_error(str(exc))
+
+    def pause_simulation(self):
+        self.dynamics_player.pause()
+
+    def step_simulation(self):
+        if self.dynamics_player.running:
+            return
+        settings = self.sim_settings_dock.get_settings()
+        try:
+            self.dynamics_player.step_once(settings=settings)
+        except Exception as exc:
+            self._on_dynamics_error(str(exc))
+
+    def reset_simulation(self):
+        self.dynamics_player.reset()
+
+    def _on_sim_settings_changed(self):
+        if self.dynamics_player.paused:
+            self.dynamics_player.mark_session_dirty()
+            self.statusBar().showMessage(
+                "Simulation settings updated — next Play/Step restarts from current poses", 5000
+            )
+
+    def _on_dynamics_state_changed(self, status: str):
+        playing = (status == "running")
+        self._set_editing_enabled(not playing)
+        self.sim_play_pause_action.setText("Pause" if playing else "Play")
+        self.sim_step_action.setEnabled(not playing)
+        if playing:
+            self.statusBar().showMessage("Simulation running — editing disabled (press Space to pause)")
+        elif status == "paused":
+            self.statusBar().showMessage("Simulation paused — editing enabled", 5000)
+        elif status == "reset":
+            self.statusBar().showMessage("Simulation reset to initial poses", 5000)
+        elif status == "finished":
+            self.statusBar().showMessage(f"Simulation finished at t = {self.dynamics_player.t:.3f} s", 6000)
+
+    def _on_dynamics_frame_updated(self, metrics: dict):
+        t = float(metrics.get("t", 0.0))
+        rtf = float(metrics.get("realtime_factor", 0.0))
+        edrift = float(metrics.get("energy_drift", 0.0))
+        pdrift = float(metrics.get("pos_drift", 0.0))
+        self.sim_time_label.setText(f" t = {t:.3f} s ")
+        self.sim_rtf_label.setText(f" RT: {rtf:.2f}× " if rtf > 0.0 else " RT: — ")
+        self.sim_energy_label.setText(f" ΔE: {edrift:+.2e} J ")
+        self.sim_drift_label.setText(f" |r|: {pdrift:.1e} ")
+
+    def _on_dynamics_error(self, message: str):
+        self._last_dynamics_error = str(message)
+        self._set_editing_enabled(True)
+        self.sim_play_pause_action.setText("Play")
+        self.sim_step_action.setEnabled(True)
+        self.statusBar().showMessage(f"Simulation error: {message}", 15000)
+        if self._dynamics_error_box is not None:
+            try:
+                self._dynamics_error_box.close()
+            except Exception:
+                pass
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Simulation Error")
+        box.setText("Forward dynamics stopped due to an error:")
+        box.setInformativeText(str(message))
+        box.setStandardButtons(QMessageBox.Ok)
+        box.setModal(False)
+        box.setAttribute(Qt.WA_DeleteOnClose, True)
+        self._dynamics_error_box = box
+        box.show()
+
+    def _pause_sim_for_console(self) -> bool:
+        if self.dynamics_player.running:
+            self.dynamics_player.pause()
+            return True
+        return False
+
+    def _resume_sim_after_console(self) -> None:
+        if self.dynamics_player.paused:
+            self.dynamics_player.resume(settings=self.sim_settings_dock.get_settings())
+
+    # ------------------------------------------------------------------
+    # Compliant force elements (Springs, Dampers, Bushings)
+    # ------------------------------------------------------------------
+
+    def _collect_element_dialog_inputs(self):
+        all_bodies = [self.ground_body] + self.bodies
+        if len(all_bodies) < 2:
+            QMessageBox.warning(
+                self,
+                "Not Enough Bodies",
+                "Need at least one movable body (plus Ground) to create a force element.",
+            )
+            return None, None
+        frames_by_body = {
+            int(body.id): self._joint_frames_for_body(int(body.id))
+            for body in all_bodies
+        }
+        return all_bodies, frames_by_body
+
+    def _measure_frame_distance(self, frame1, frame2) -> Optional[float]:
+        if frame1 is None or frame2 is None:
+            return None
+        body_by_id = {-1: self.ground_body, **{int(b.id): b for b in self.bodies}}
+        try:
+            w1 = self._resolve_joint_preview_frame(frame1, body_by_id.get(frame1.owner_body_id))
+            w2 = self._resolve_joint_preview_frame(frame2, body_by_id.get(frame2.owner_body_id))
+            return float(np.linalg.norm(np.asarray(w2.origin, float) - np.asarray(w1.origin, float)))
+        except Exception:
+            return None
+
+    def _preview_element_frames(self, frame1, frame2) -> None:
+        if frame1 is None or frame2 is None:
+            self.joint_renderer.clear_preview()
+            return
+        body_by_id = {-1: self.ground_body, **{int(b.id): b for b in self.bodies}}
+        try:
+            w1 = self._resolve_joint_preview_frame(frame1, body_by_id.get(frame1.owner_body_id))
+            w2 = self._resolve_joint_preview_frame(frame2, body_by_id.get(frame2.owner_body_id))
+            self.joint_renderer.preview_attachments(w1, w2)
+        except Exception:
+            self.joint_renderer.clear_preview()
+
+    def _apply_spring_damper_data(self, data: dict, replace_name: Optional[str] = None):
+        el = fe_actions.create_spring_damper(self, replace_name=replace_name, **data)
+        self.property_panel.show_force_element_properties(el)
+        return el
+
+    def _apply_torsional_spring_data(self, data: dict, replace_name: Optional[str] = None):
+        el = fe_actions.create_torsional_spring(self, replace_name=replace_name, **data)
+        self.property_panel.show_force_element_properties(el)
+        return el
+
+    def _apply_bushing_data(self, data: dict, replace_name: Optional[str] = None):
+        el = fe_actions.create_bushing(self, replace_name=replace_name, **data)
+        self.property_panel.show_force_element_properties(el)
+        return el
+
+    def add_spring_damper(self, existing: Optional[SpringDamper] = None):
+        if self.dynamics_player.running:
+            self.statusBar().showMessage("Pause simulation before editing force elements", 4000)
+            return None
+        all_bodies, frames_by_body = self._collect_element_dialog_inputs()
+        if all_bodies is None:
+            return None
+        dialog = SpringDamperDialog(
+            all_bodies,
+            frames_by_body,
+            existing_names=self.document.force_elements.keys(),
+            existing=existing,
+            length_provider=self._measure_frame_distance,
+            parent=self,
+        )
+        dialog.preview_changed.connect(self._preview_element_frames)
+        try:
+            accepted = dialog.exec()
+        finally:
+            self.joint_renderer.clear_preview()
+        if not accepted:
+            return None
+        try:
+            return self._apply_spring_damper_data(
+                dialog.get_data(),
+                replace_name=existing.name if existing is not None else None,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Spring-Damper", str(exc))
+            return None
+
+    def add_torsional_spring(self, existing: Optional[TorsionalSpringDamper] = None):
+        if self.dynamics_player.running:
+            self.statusBar().showMessage("Pause simulation before editing force elements", 4000)
+            return None
+        all_bodies, frames_by_body = self._collect_element_dialog_inputs()
+        if all_bodies is None:
+            return None
+        dialog = TorsionalSpringDialog(
+            all_bodies,
+            frames_by_body,
+            existing_names=self.document.force_elements.keys(),
+            existing=existing,
+            parent=self,
+        )
+        dialog.preview_changed.connect(self._preview_element_frames)
+        try:
+            accepted = dialog.exec()
+        finally:
+            self.joint_renderer.clear_preview()
+        if not accepted:
+            return None
+        try:
+            return self._apply_torsional_spring_data(
+                dialog.get_data(),
+                replace_name=existing.name if existing is not None else None,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Torsional Spring", str(exc))
+            return None
+
+    def add_bushing(self, existing: Optional[Bushing] = None):
+        if self.dynamics_player.running:
+            self.statusBar().showMessage("Pause simulation before editing force elements", 4000)
+            return None
+        all_bodies, frames_by_body = self._collect_element_dialog_inputs()
+        if all_bodies is None:
+            return None
+        dialog = BushingDialog(
+            all_bodies,
+            frames_by_body,
+            existing_names=self.document.force_elements.keys(),
+            existing=existing,
+            parent=self,
+        )
+        dialog.preview_changed.connect(self._preview_element_frames)
+        try:
+            accepted = dialog.exec()
+        finally:
+            self.joint_renderer.clear_preview()
+        if not accepted:
+            return None
+        try:
+            return self._apply_bushing_data(
+                dialog.get_data(),
+                replace_name=existing.name if existing is not None else None,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Bushing", str(exc))
+            return None
+
+    def on_force_element_selected(self, name: str):
+        el = self.document.force_elements.get(name)
+        if el is not None:
+            self.property_panel.show_force_element_properties(el)
+
+    def on_force_element_edit(self, name: str):
+        if self.dynamics_player.running:
+            self.statusBar().showMessage("Pause simulation before editing force elements", 4000)
+            return
+        el = self.document.force_elements.get(name)
+        if el is None:
+            return
+        if isinstance(el, SpringDamper):
+            self.add_spring_damper(existing=el)
+        elif isinstance(el, TorsionalSpringDamper):
+            self.add_torsional_spring(existing=el)
+        elif isinstance(el, Bushing):
+            self.add_bushing(existing=el)
+
+    def on_force_element_deleted(self, name: str):
+        if self.dynamics_player.running:
+            self.statusBar().showMessage("Pause simulation before deleting force elements", 4000)
+            return
+        if name not in self.document.force_elements:
+            return
+        fe_actions.delete_force_element(self, name)
+        self.property_panel.show_no_selection()
+        print(f"Force element '{name}' deleted.")
+
     def create_test_joint(self):
         """Create and visualize a test joint"""
 
@@ -2204,6 +2818,8 @@ def main():
     parser.add_argument("--control-socket", default="mbd-preprocessor", help="Local control socket name")
     options, qt_args = parser.parse_known_args()
     app = QApplication([sys.argv[0], *qt_args])
+    app.setOrganizationName("MBD-PreProcessor")
+    app.setApplicationName("MBD-PreProcessor")
     
     # Create and show main window
     window = MainWindow()

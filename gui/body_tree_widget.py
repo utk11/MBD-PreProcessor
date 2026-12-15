@@ -1,11 +1,14 @@
 """
 Body tree widget for displaying list of bodies and joints
 """
-from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QLabel, QMenu
+from PySide6.QtWidgets import (
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QLabel, QMenu, QSizePolicy,
+)
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtGui import QAction
 from typing import List, Iterable
 from core.data_structures import RigidBody, Frame, Joint, Force
+from core.force_elements import Bushing, ForceElement, SpringDamper, TorsionalSpringDamper
 
 
 class BodyTreeWidget(QWidget):
@@ -33,6 +36,10 @@ class BodyTreeWidget(QWidget):
     torque_selected = Signal(str) # Emits torque name
     # Signal emitted when a torque deletion is requested
     delete_torque_requested = Signal(str) # Emits torque name
+    # Signals for compliant force elements (springs, dampers, bushings)
+    force_element_selected = Signal(str) # Emits force element name
+    edit_force_element_requested = Signal(str) # Emits force element name
+    delete_force_element_requested = Signal(str) # Emits force element name
     # Signal emitted when body deletion is requested
     delete_body_requested = Signal(int) # Emits body ID
     # Signal emitted when multiple bodies deletion is requested
@@ -40,6 +47,9 @@ class BodyTreeWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._editing_enabled = True
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        self.setMinimumWidth(140)
         
         # Create layout
         layout = QVBoxLayout(self)
@@ -55,6 +65,11 @@ class BodyTreeWidget(QWidget):
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionMode(QTreeWidget.ExtendedSelection)  # Enable multi-selection
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.setTextElideMode(Qt.ElideRight)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.tree.setMinimumWidth(0)
+        self.tree.header().setMinimumSectionSize(40)
+        self.tree.header().setStretchLastSection(True)
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
         layout.addWidget(self.tree)
         
@@ -78,11 +93,19 @@ class BodyTreeWidget(QWidget):
         self.torques_group = QTreeWidgetItem(self.tree)
         self.torques_group.setText(0, "Torques")
         self.torques_group.setExpanded(True)
+
+        self.force_elements_group = QTreeWidgetItem(self.tree)
+        self.force_elements_group.setText(0, "Springs & Dampers")
+        self.force_elements_group.setExpanded(True)
         
         # Connect signals
         self.tree.itemClicked.connect(self._on_item_clicked)
         
         print("Body tree widget initialized")
+
+    def set_editing_enabled(self, enabled: bool) -> None:
+        """Enable or disable document-mutating context-menu actions."""
+        self._editing_enabled = bool(enabled)
     
     def update_bodies(self, bodies: List[RigidBody]):
         """
@@ -102,6 +125,7 @@ class BodyTreeWidget(QWidget):
         for body in bodies:
             item = QTreeWidgetItem(self.bodies_group)
             item.setText(0, body.name)
+            item.setToolTip(0, f"{body.name} (ID: {body.id})")
             # Store body ID as data with user role
             item.setData(0, Qt.UserRole, body.id)
             item.setData(0, Qt.UserRole + 1, "Body") # Type identifier
@@ -121,6 +145,7 @@ class BodyTreeWidget(QWidget):
         for frame in frames:
             item = QTreeWidgetItem(self.frames_group)
             item.setText(0, frame.name)
+            item.setToolTip(0, frame.name)
             item.setData(0, Qt.UserRole, frame.name) # Store name as ID
             item.setData(0, Qt.UserRole + 1, "Frame") # Type identifier
             count += 1
@@ -182,11 +207,49 @@ class BodyTreeWidget(QWidget):
         for torque in torques:
             item = QTreeWidgetItem(self.torques_group)
             item.setText(0, torque.name)
+            item.setToolTip(0, torque.name)
             item.setData(0, Qt.UserRole, torque.name) # Store name as ID
             item.setData(0, Qt.UserRole + 1, "Torque") # Type identifier
             count += 1
             
         print(f"Tree widget updated with {count} torques")
+
+    def update_force_elements_list(self, elements: Iterable[ForceElement]):
+        """Update the Springs & Dampers group with compliant force elements."""
+        self.force_elements_group.takeChildren()
+
+        count = 0
+        for el in elements:
+            item = QTreeWidgetItem(self.force_elements_group)
+            if isinstance(el, SpringDamper):
+                prefix = "〰"
+                tag = "Spring-Damper"
+            elif isinstance(el, TorsionalSpringDamper):
+                prefix = "↻"
+                tag = "Torsional"
+            elif isinstance(el, Bushing):
+                prefix = "◎"
+                tag = "Bushing"
+            else:
+                prefix = "•"
+                tag = getattr(el, "element_type", "Element")
+            label = f"{prefix} {el.name} [{tag}]"
+            item.setText(0, label)
+            item.setToolTip(0, f"{el.name} ({tag}, bodies {el.body1_id} ↔ {el.body2_id})")
+            item.setData(0, Qt.UserRole, el.name)
+            item.setData(0, Qt.UserRole + 1, "ForceElement")
+            count += 1
+
+        print(f"Tree widget updated with {count} force elements")
+
+    def select_force_element(self, name: str):
+        """Programmatically select a force element in the tree by name."""
+        for i in range(self.force_elements_group.childCount()):
+            item = self.force_elements_group.child(i)
+            if item.data(0, Qt.UserRole) == name:
+                self.tree.setCurrentItem(item)
+                self.force_element_selected.emit(name)
+                break
     
     def clear(self):
         """Clear all items from the tree"""
@@ -195,6 +258,7 @@ class BodyTreeWidget(QWidget):
         self.joints_group.takeChildren()
         self.forces_group.takeChildren()
         self.torques_group.takeChildren()
+        self.force_elements_group.takeChildren()
         self.count_label.setText("Bodies (0)")
         print("Tree widget cleared")
     
@@ -253,6 +317,11 @@ class BodyTreeWidget(QWidget):
             if torque_name is not None:
                 print(f"Torque selected in tree: {torque_name}")
                 self.torque_selected.emit(torque_name)
+        elif item_type == "ForceElement":
+            el_name = item.data(0, Qt.UserRole)
+            if el_name is not None:
+                print(f"Force element selected in tree: {el_name}")
+                self.force_element_selected.emit(el_name)
 
     def _show_context_menu(self, position):
         """Show context menu for tree items"""
@@ -282,11 +351,13 @@ class BodyTreeWidget(QWidget):
                 menu.addSeparator()
                 
                 delete_action = QAction("Delete Body", self)
+                delete_action.setEnabled(self._editing_enabled)
                 delete_action.triggered.connect(lambda: self._request_delete_body(item))
                 menu.addAction(delete_action)
             else:
                 # Multiple bodies selected
                 delete_action = QAction(f"Delete {len(selected_bodies)} Bodies", self)
+                delete_action.setEnabled(self._editing_enabled)
                 delete_action.triggered.connect(lambda: self._request_delete_multiple_bodies(selected_bodies))
                 menu.addAction(delete_action)
             
@@ -294,27 +365,52 @@ class BodyTreeWidget(QWidget):
         elif item_type == "Frame":
             menu = QMenu()
             delete_action = QAction("Delete Frame", self)
+            delete_action.setEnabled(self._editing_enabled)
             delete_action.triggered.connect(lambda: self._request_delete_frame(item))
             menu.addAction(delete_action)
             menu.exec(self.tree.viewport().mapToGlobal(position))
         elif item_type == "Joint":
             menu = QMenu()
             delete_action = QAction("Delete Joint", self)
+            delete_action.setEnabled(self._editing_enabled)
             delete_action.triggered.connect(lambda: self._request_delete_joint(item))
             menu.addAction(delete_action)
             menu.exec(self.tree.viewport().mapToGlobal(position))
         elif item_type == "Force":
             menu = QMenu()
             delete_action = QAction("Delete Force", self)
+            delete_action.setEnabled(self._editing_enabled)
             delete_action.triggered.connect(lambda: self._request_delete_force(item))
             menu.addAction(delete_action)
             menu.exec(self.tree.viewport().mapToGlobal(position))
         elif item_type == "Torque":
             menu = QMenu()
             delete_action = QAction("Delete Torque", self)
+            delete_action.setEnabled(self._editing_enabled)
             delete_action.triggered.connect(lambda: self._request_delete_torque(item))
             menu.addAction(delete_action)
             menu.exec(self.tree.viewport().mapToGlobal(position))
+        elif item_type == "ForceElement":
+            menu = QMenu()
+            edit_action = QAction("Edit...", self)
+            edit_action.setEnabled(self._editing_enabled)
+            edit_action.triggered.connect(lambda: self._request_edit_force_element(item))
+            menu.addAction(edit_action)
+            delete_action = QAction("Delete", self)
+            delete_action.setEnabled(self._editing_enabled)
+            delete_action.triggered.connect(lambda: self._request_delete_force_element(item))
+            menu.addAction(delete_action)
+            menu.exec(self.tree.viewport().mapToGlobal(position))
+
+    def _request_edit_force_element(self, item):
+        el_name = item.data(0, Qt.UserRole)
+        if el_name:
+            self.edit_force_element_requested.emit(el_name)
+
+    def _request_delete_force_element(self, item):
+        el_name = item.data(0, Qt.UserRole)
+        if el_name:
+            self.delete_force_element_requested.emit(el_name)
 
     def _request_delete_frame(self, item):
         frame_name = item.data(0, Qt.UserRole)

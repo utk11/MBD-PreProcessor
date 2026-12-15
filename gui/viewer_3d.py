@@ -32,6 +32,9 @@ class SelectableViewer3d(qtViewer3d):
             parent: Parent widget
         """
         super().__init__(parent)
+        from PySide6.QtCore import Qt
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.dragging_enabled: bool = True
         # Improve pick hit area to make selection less fussy on high-DPI screens
         # Reduced from 12 to 4 to prevent selecting nearby faces instead of the one under cursor
         self._display.Context.SetPixelTolerance(4)
@@ -203,7 +206,8 @@ class SelectableViewer3d(qtViewer3d):
             if not self._left_moved and (sdx * sdx + sdy * sdy) >= 9:
                 self._left_moved = True
                 can_drag = (
-                    self.selection_mode == "Body"
+                    self.dragging_enabled
+                    and self.selection_mode == "Body"
                     and self.selected_body_id is not None
                     and self._left_press_body_id is not None
                     and self._left_press_body_id == self.selected_body_id

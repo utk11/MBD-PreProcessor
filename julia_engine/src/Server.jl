@@ -24,6 +24,7 @@ include(joinpath(@__DIR__, "Engine.jl"))
 using .Engine
 include(joinpath(@__DIR__, "Dynamics.jl"))
 using .Dynamics
+const ForceElements = Dynamics
 
 # Keep BLAS single-threaded for predictable low-latency interactive solves
 BLAS.set_num_threads(1)
@@ -175,6 +176,10 @@ mutable struct DynServerSession
     linear_solver::String
     element_names::Vector{String}
 end
+
+# Live server session tables exposed in Main so the Julia console can inspect/modify them
+const sessions = Dict{String,Tuple{PreparedModelJL,WorkspaceJL}}()
+const dyn_sessions = Dict{String,DynServerSession}()
 
 function _serialize_element_outputs(
     outputs::Vector{ForceElementOutputJL},
@@ -806,6 +811,70 @@ function _handle_dyn_release(sessions, dyn_sessions, req)
     return Dict("ok" => true, "result" => Dict("released" => true))
 end
 
+function _format_eval_error(err, bt)
+    io = IOBuffer()
+    showerror(io, err)
+    frames = stacktrace(bt)
+    shown = 0
+    for sf in frames
+        sf.func === :_handle_eval && break
+        sf.func === :_serve_loop && break
+        if shown == 0
+            println(io, "\nStacktrace:")
+        end
+        shown += 1
+        println(io, " [$shown] ", sf)
+        shown >= 8 && break
+    end
+    return String(take!(io))
+end
+
+function _handle_eval(sessions, dyn_sessions, req)
+    code = String(get(req, "code", ""))
+    tmp_path, tmp_io = mktemp()
+    value = nothing
+    err_str = nothing
+    captured = ""
+    try
+        try
+            value = redirect_stdio(stdout=tmp_io, stderr=tmp_io) do
+                try
+                    expr = Meta.parseall(code)
+                    return Core.eval(Main, expr)
+                finally
+                    flush(stdout)
+                    flush(stderr)
+                end
+            end
+        catch err
+            bt = catch_backtrace()
+            err_str = _format_eval_error(err, bt)
+        end
+        flush(tmp_io)
+        seekstart(tmp_io)
+        captured = read(tmp_io, String)
+    finally
+        close(tmp_io)
+        rm(tmp_path; force=true)
+    end
+
+    res_str = if err_str !== nothing || value === nothing
+        ""
+    else
+        try
+            sprint(io -> show(IOContext(io, :limit => true, :color => false), MIME"text/plain"(), value))
+        catch show_err
+            "<error displaying result: $(sprint(showerror, show_err))>"
+        end
+    end
+
+    return Dict("ok" => true, "result" => Dict{String,Any}(
+        "output" => captured,
+        "result" => res_str,
+        "error" => err_str,
+    ))
+end
+
 const _CMD_HANDLERS = Dict{String,Function}(
     "ping" => (s, d, r) -> Dict("ok" => true, "result" => Dict("pong" => true)),
     "prepare" => _handle_prepare,
@@ -818,12 +887,10 @@ const _CMD_HANDLERS = Dict{String,Function}(
     "dyn_get_state" => _handle_dyn_get_state,
     "dyn_set_state" => _handle_dyn_set_state,
     "dyn_release" => _handle_dyn_release,
+    "eval" => _handle_eval,
 )
 
 function _serve_loop()
-    sessions = Dict{String,Tuple{PreparedModelJL,WorkspaceJL}}()
-    dyn_sessions = Dict{String,DynServerSession}()
-
     for line in eachline(stdin)
         isempty(strip(line)) && continue
         response = try

@@ -149,8 +149,24 @@ class AssemblyDocument:
         self.frames.pop(name, None)
         self.frame_to_body.pop(name, None)
         self.frame_coordinates.pop(name, None)
+        self.delete_force_elements_using_frame(name)
         self.reindex()
         return existed
+
+    def force_elements_using_frame(self, frame_name: str) -> List[str]:
+        return [
+            el_name
+            for el_name, el in self.force_elements.items()
+            if el.marker1_source == frame_name or el.marker2_source == frame_name
+        ]
+
+    def delete_force_elements_using_frame(self, frame_name: str) -> List[str]:
+        removed = self.force_elements_using_frame(frame_name)
+        for el_name in removed:
+            del self.force_elements[el_name]
+        if removed:
+            self.reindex()
+        return removed
 
     def add_force(self, force: Force) -> None:
         self.forces[force.name] = force

@@ -157,6 +157,15 @@ class JuliaEngineClient:
                 raise RuntimeError(reply.get("error", "Julia solver command failed."))
             return reply["result"]
 
+    def eval(self, code: str) -> Dict[str, Any]:
+        """Evaluate Julia code in the persistent worker's Main module.
+
+        Returns ``{"output": str, "result": str, "error": Optional[str]}``.
+        Serialized through the shared client lock (solver calls wait while an
+        eval is running).
+        """
+        return self.call({"cmd": "eval", "code": str(code)})
+
     def shutdown(self) -> None:
         with self._lock:
             proc = self._proc
