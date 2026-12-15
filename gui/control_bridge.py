@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -12,6 +13,9 @@ import numpy as np
 from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer
 
+from core.data_structures import Frame, JointType
+from core.geometry_utils import GeometryUtils
+from core.joint_factory import make_joint
 from core.project_store import read_project, resolve_step_file, save_project
 from core.transforms import body_world_pose
 
@@ -36,12 +40,15 @@ class ApplicationControlBridge(QObject):
         super().__init__(window)
         self.window = window
         self.operations = OrderedDict()
+        self.solve_log = []
+        self._max_solve_log = 4096
         self.connections = {}
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.UserAccessOption)
         self.server.newConnection.connect(self._connect)
         if not self.server.listen(socket_name):
             raise RuntimeError(f"Control socket '{socket_name}' unavailable: {self.server.errorString()}")
+        window.controller.trace_enabled = True
         window.controller.scheduler.report_processed.connect(self._solve_finished)
         window.load_finished.connect(self._load_finished)
 
@@ -102,7 +109,78 @@ class ApplicationControlBridge(QObject):
         self.operations[key] = result
         return dict(result)
 
+    def _record_solve_log(self, report, accepted):
+        trace = getattr(report, "trace", None)
+        phases_ms = {}
+        if trace is not None and getattr(trace, "phases_s", None):
+            phases_ms = {str(k): float(v) * 1000.0 for k, v in trace.phases_s.items()}
+        entry = json_safe({
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "kind": report.kind,
+            "request_id": report.request_id,
+            "gesture_id": report.gesture_id,
+            "finalize": bool(report.finalize),
+            "accepted": bool(accepted),
+            "finite": bool(report.finite),
+            "converged": bool(report.converged),
+            "joint_feasible": report.joint_feasible,
+            "dragged_body_id": report.dragged_body_id,
+            "linear_solver": report.linear_solver or self.window.controller.linear_solver_name,
+            "backend": getattr(trace, "backend", "") if trace is not None else "",
+            "wall_ms": float(getattr(report, "wall_s", 0.0)) * 1000.0,
+            "phases_ms": phases_ms,
+            "iterations": int(report.iterations),
+            "accepted_steps": int(getattr(trace, "accepted_steps", 0)) if trace is not None else 0,
+            "rejected_steps": int(getattr(trace, "rejected_steps", 0)) if trace is not None else 0,
+            "linear_solves": int(getattr(trace, "linear_solves", 0)) if trace is not None else 0,
+            "linear_iterations": int(getattr(trace, "linear_iterations", 0)) if trace is not None else 0,
+            "linear_failures": int(getattr(trace, "linear_failures", 0)) if trace is not None else 0,
+            "copy_count": int(getattr(trace, "copy_count", 0)) if trace is not None else 0,
+            "compile_count": int(getattr(trace, "compile_count", 0)) if trace is not None else 0,
+            "compile_s": float(getattr(trace, "compile_s", 0.0)) if trace is not None else 0.0,
+            "max_residual": report.max_residual,
+            "final_residual_norm": report.final_residual_norm,
+            "target_error_meters": report.target_error,
+            "dof": report.dof,
+            "message": report.message,
+        })
+        self.solve_log.append(entry)
+        if len(self.solve_log) > self._max_solve_log:
+            del self.solve_log[: len(self.solve_log) - self._max_solve_log]
+
+    @staticmethod
+    def _summarize_entries(entries):
+        if not entries:
+            return {"count": 0}
+        walls = np.array([float(e["wall_ms"]) for e in entries if e.get("wall_ms") is not None], dtype=float)
+        iters = np.array([int(e["iterations"]) for e in entries], dtype=float)
+        res = np.array([float(e["max_residual"]) for e in entries if e.get("max_residual") is not None], dtype=float)
+        summary = {
+            "count": len(entries),
+            "accepted_count": sum(1 for e in entries if e.get("accepted")),
+            "converged_count": sum(1 for e in entries if e.get("converged")),
+            "feasible_count": sum(1 for e in entries if e.get("joint_feasible")),
+            "total_iterations": int(np.sum(iters)),
+            "median_iterations": float(np.median(iters)),
+        }
+        if walls.size:
+            summary.update({
+                "total_wall_ms": float(np.sum(walls)),
+                "min_wall_ms": float(np.min(walls)),
+                "mean_wall_ms": float(np.mean(walls)),
+                "median_wall_ms": float(np.median(walls)),
+                "p95_wall_ms": float(np.percentile(walls, 95)),
+                "max_wall_ms": float(np.max(walls)),
+            })
+        if res.size:
+            summary.update({
+                "median_max_residual": float(np.median(res)),
+                "worst_max_residual": float(np.max(res)),
+            })
+        return summary
+
     def _solve_finished(self, report, accepted):
+        self._record_solve_log(report, accepted)
         for operation in self.operations.values():
             if operation["kind"] != "load" and operation["status"] == "running" and operation["identity"] == report.request_id:
                 operation.update(
@@ -111,6 +189,7 @@ class ApplicationControlBridge(QObject):
                         "converged": report.converged, "joint_feasible": report.joint_feasible,
                         "target_error_meters": report.target_error, "max_residual": report.max_residual,
                         "iterations": report.iterations, "dof": report.dof,
+                        "wall_ms": float(getattr(report, "wall_s", 0.0)) * 1000.0,
                         "message": report.message, "per_joint_residual": report.per_joint_residual,
                     }),
                 )
@@ -150,6 +229,76 @@ class ApplicationControlBridge(QObject):
             if operation["kind"] == "load" and operation["status"] == "running" and operation["identity"] < w._load_generation:
                 operation["status"] = "superseded"
             return dict(operation)
+        if command == "get_solve_log":
+            kind = arguments.get("kind")
+            include_entries = bool(arguments.get("include_entries", True))
+            entries = [e for e in self.solve_log if (kind is None or e.get("kind") == kind)]
+            by_kind = {}
+            for k in sorted({e.get("kind", "") for e in entries}):
+                by_kind[k] = self._summarize_entries([e for e in entries if e.get("kind") == k])
+            result = {
+                "total_entries": len(entries),
+                "summary": self._summarize_entries(entries),
+                "by_kind": by_kind,
+            }
+            if include_entries:
+                result["entries"] = entries
+            return json_safe(result)
+        if command == "clear_solve_log":
+            cleared = len(self.solve_log)
+            self.solve_log.clear()
+            return {"cleared": cleared}
+        if command == "get_body_features":
+            body = self._body(arguments["body_id"])
+            faces_props = getattr(w, "face_properties_map", {}).get(body.id, [])
+            from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
+            from OCC.Core.GeomAbs import (
+                GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Cone, GeomAbs_Sphere, GeomAbs_Torus,
+            )
+            features = []
+            for fp in faces_props:
+                surf = BRepAdaptor_Surface(fp.face, True)
+                stype = surf.GetType()
+                item = {
+                    "face_index": int(fp.face_index),
+                    "area_m2": float(fp.area),
+                    "center_meters": fp.center.tolist(),
+                    "normal": fp.normal.tolist(),
+                }
+                if stype == GeomAbs_Cylinder:
+                    cyl = surf.Cylinder()
+                    ax = cyl.Axis()
+                    loc = ax.Location()
+                    d = ax.Direction()
+                    item["surface_type"] = "cylinder"
+                    item["radius_meters"] = float(cyl.Radius()) * float(fp.unit_scale)
+                    item["axis_location_meters"] = [
+                        loc.X() * fp.unit_scale, loc.Y() * fp.unit_scale, loc.Z() * fp.unit_scale,
+                    ]
+                    item["axis_direction"] = [d.X(), d.Y(), d.Z()]
+                elif stype == GeomAbs_Plane:
+                    item["surface_type"] = "plane"
+                elif stype == GeomAbs_Cone:
+                    cone = surf.Cone()
+                    ax = cone.Axis()
+                    d = ax.Direction()
+                    item["surface_type"] = "cone"
+                    item["axis_direction"] = [d.X(), d.Y(), d.Z()]
+                elif stype == GeomAbs_Sphere:
+                    sph = surf.Sphere()
+                    item["surface_type"] = "sphere"
+                    item["radius_meters"] = float(sph.Radius()) * float(fp.unit_scale)
+                elif stype == GeomAbs_Torus:
+                    item["surface_type"] = "torus"
+                else:
+                    item["surface_type"] = "other"
+                features.append(item)
+            return json_safe({
+                "body_id": body.id,
+                "name": body.name,
+                "origin_meters": body_world_pose(body)[0],
+                "faces": features,
+            })
         if command == "capture_view":
             with tempfile.NamedTemporaryFile(suffix=".png", prefix="mbd-view-", delete=False) as output:
                 path = output.name
@@ -207,6 +356,124 @@ class ApplicationControlBridge(QObject):
                 raise ValueError("visible must be a boolean.")
             w.on_body_visibility_changed(body.id, arguments["visible"])
             return {"body_id": body.id, "visible": body.visible}
+        if command == "set_linear_solver":
+            name = str(arguments["name"]).strip().lower()
+            w.controller.set_linear_solver(name)
+            return {"linear_solver": w.controller.linear_solver_name}
+        if command == "create_frame_from_face":
+            body = self._body(arguments["body_id"])
+            face_index = int(arguments["face_index"])
+            faces_props = getattr(w, "face_properties_map", {}).get(body.id, [])
+            if face_index < 0 or face_index >= len(faces_props):
+                raise ValueError(f"Face index {face_index} out of range for body {body.id}.")
+            face_props = faces_props[face_index]
+            frame_name = arguments.get("name")
+            if not frame_name:
+                base_name = f"Frame_B{body.id}_F{face_index}"
+                frame_name = base_name
+                suffix = 1
+                while frame_name in w.created_frames:
+                    frame_name = f"{base_name}_{suffix}"
+                    suffix += 1
+            elif frame_name in w.created_frames:
+                raise ValueError(f"Frame '{frame_name}' already exists.")
+            frame = GeometryUtils.frame_from_face(face_props, name=frame_name, unit_scale=w.unit_scale)
+            w.document.add_frame(frame, body.id, "reference_geometry")
+            trsf = w._body_ais_local_trsf(body.id)
+            w.frame_renderer.render_frame(frame, visible=True, local_trsf=trsf)
+            w.body_tree.update_frames(w.created_frames.values())
+            return json_safe({
+                "name": frame_name,
+                "body_id": body.id,
+                "coordinates": "reference_geometry",
+                "origin_meters": frame.origin,
+                "rotation_matrix": frame.rotation_matrix,
+            })
+        if command == "create_frame":
+            frame_name = str(arguments["name"]).strip()
+            if not frame_name:
+                raise ValueError("Frame name cannot be empty.")
+            if frame_name in w.created_frames:
+                raise ValueError(f"Frame '{frame_name}' already exists.")
+            body_id = int(arguments["body_id"])
+            if body_id != -1:
+                self._body(body_id)
+            origin = np.asarray(arguments["origin_meters"], dtype=float)
+            if origin.shape != (3,) or not np.isfinite(origin).all():
+                raise ValueError("origin_meters must contain three finite numbers.")
+            rot_arg = arguments.get("rotation_matrix")
+            rotation = np.eye(3, dtype=float) if rot_arg is None else np.asarray(rot_arg, dtype=float)
+            if rotation.shape != (3, 3) or not np.isfinite(rotation).all():
+                raise ValueError("rotation_matrix must be a finite 3x3 matrix.")
+            coordinates = str(arguments.get("coordinates", "world"))
+            if body_id == -1:
+                coordinates = "world"
+            frame = Frame(origin, rotation, frame_name)
+            w.document.add_frame(frame, body_id, coordinates)
+            trsf = None if body_id == -1 else w._body_ais_local_trsf(body_id)
+            w.frame_renderer.render_frame(frame, visible=True, local_trsf=trsf)
+            w.body_tree.update_frames(w.created_frames.values())
+            return json_safe({
+                "name": frame_name,
+                "body_id": body_id,
+                "coordinates": coordinates,
+                "origin_meters": frame.origin,
+                "rotation_matrix": frame.rotation_matrix,
+            })
+        if command == "create_joint":
+            name = str(arguments["name"]).strip()
+            if not name:
+                raise ValueError("Joint name cannot be empty.")
+            if name in w.joints:
+                raise ValueError(f"Joint '{name}' already exists.")
+            jt_str = str(arguments["joint_type"]).strip().upper()
+            try:
+                joint_type = JointType[jt_str]
+            except KeyError as exc:
+                raise ValueError(f"Unknown joint_type {jt_str!r}. Valid: {[t.name for t in JointType]}") from exc
+            body1_id = int(arguments["body1_id"])
+            body2_id = int(arguments["body2_id"])
+            frame1_name = str(arguments["frame1_name"])
+            frame2_name = str(arguments["frame2_name"])
+            opts1 = {opt.name: opt for opt in w._joint_frames_for_body(body1_id)}
+            opts2 = {opt.name: opt for opt in w._joint_frames_for_body(body2_id)}
+            if frame1_name not in opts1:
+                raise ValueError(f"Frame '{frame1_name}' not available for body {body1_id}. Available: {list(opts1)}")
+            if frame2_name not in opts2:
+                raise ValueError(f"Frame '{frame2_name}' not available for body {body2_id}. Available: {list(opts2)}")
+            bodies_by_id = {-1: w.ground_body, **{int(b.id): b for b in w.bodies}}
+            joint = make_joint(
+                name=name,
+                joint_type=joint_type,
+                body1_id=body1_id,
+                body2_id=body2_id,
+                frame1=opts1[frame1_name],
+                frame2=opts2[frame2_name],
+                body1=bodies_by_id.get(body1_id),
+                body2=bodies_by_id.get(body2_id),
+                pose1=w._body_pose_tuple(body1_id),
+                pose2=w._body_pose_tuple(body2_id),
+                axis1=str(arguments.get("axis1", "+Z")),
+                axis2=str(arguments.get("axis2", "+Z")),
+                flip1=bool(arguments.get("flip1", False)),
+                flip2=bool(arguments.get("flip2", False)),
+            )
+            w.document.add_joint(joint)
+            w.controller.on_topology_changed()
+            w.body_tree.update_joints_list(w.joints.values())
+            w.joint_renderer.render_joint(joint, bodies=w.bodies, ground_body=w.ground_body)
+            return json_safe({
+                "name": joint.name,
+                "type": joint.joint_type.name,
+                "body1_id": joint.body1_id,
+                "body2_id": joint.body2_id,
+            })
+        if command == "delete_joint":
+            name = str(arguments["name"])
+            if name not in w.joints:
+                raise ValueError(f"Joint '{name}' does not exist.")
+            w.on_joint_deleted(name)
+            return {"deleted": name}
         if command == "set_camera":
             views = {name: getattr(w, f"set_view_{name}") for name in (
                 "top", "bottom", "front", "back", "left", "right", "isometric",

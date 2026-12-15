@@ -71,8 +71,6 @@ a = Analysis(
         'scipy.sparse.linalg',
         'trimesh',
         'numpy',
-        'jax',
-        'jaxlib',
     ],
     hookspath=[],
     hooksconfig={},

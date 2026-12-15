@@ -64,6 +64,89 @@ def build_server(socket_name="mbd-preprocessor"):
         """Show or hide a body in the current document and viewer."""
         return call("set_body_visibility", body_id=body_id, visible=visible)
 
+    @server.tool(annotations=read)
+    def get_body_features(body_id: int) -> dict:
+        """Inspect extracted CAD faces (cylinders, planes, radii, axes, centers in meters) for a body."""
+        return call("get_body_features", body_id=body_id)
+
+    @server.tool(annotations=read)
+    def get_solve_log(kind: str | None = None, include_entries: bool = True) -> dict:
+        """Read timing and numerical telemetry for all solves (including live mouse drags)."""
+        args = {"include_entries": include_entries}
+        if kind is not None:
+            args["kind"] = kind
+        return call("get_solve_log", **args)
+
+    @server.tool(annotations=edit)
+    def clear_solve_log() -> dict:
+        """Clear accumulated solve/drag telemetry before starting a new benchmark session."""
+        return call("clear_solve_log")
+
+    @server.tool(annotations=edit)
+    def set_linear_solver(name: str) -> dict:
+        """Select linear solver: 'dense' or 'sparse'."""
+        return call("set_linear_solver", name=name)
+
+    @server.tool(annotations=edit)
+    def create_frame_from_face(body_id: int, face_index: int, name: str | None = None) -> dict:
+        """Create and render a body-attached frame from an extracted face index."""
+        args = {"body_id": body_id, "face_index": face_index}
+        if name is not None:
+            args["name"] = name
+        return call("create_frame_from_face", **args)
+
+    @server.tool(annotations=edit)
+    def create_frame(
+        name: str,
+        body_id: int,
+        origin_meters: list[float],
+        rotation_matrix: list[list[float]] | None = None,
+        coordinates: str = "world",
+    ) -> dict:
+        """Create and render a frame attached to ground (body_id=-1) or a rigid body."""
+        args = {
+            "name": name,
+            "body_id": body_id,
+            "origin_meters": origin_meters,
+            "coordinates": coordinates,
+        }
+        if rotation_matrix is not None:
+            args["rotation_matrix"] = rotation_matrix
+        return call("create_frame", **args)
+
+    @server.tool(annotations=edit)
+    def create_joint(
+        name: str,
+        joint_type: str,
+        body1_id: int,
+        body2_id: int,
+        frame1_name: str,
+        frame2_name: str,
+        axis1: str = "+Z",
+        axis2: str = "+Z",
+        flip1: bool = False,
+        flip2: bool = False,
+    ) -> dict:
+        """Create a kinematic joint (FIXED, REVOLUTE, PRISMATIC, CYLINDRICAL, SPHERICAL) between two bodies."""
+        return call(
+            "create_joint",
+            name=name,
+            joint_type=joint_type,
+            body1_id=body1_id,
+            body2_id=body2_id,
+            frame1_name=frame1_name,
+            frame2_name=frame2_name,
+            axis1=axis1,
+            axis2=axis2,
+            flip1=flip1,
+            flip2=flip2,
+        )
+
+    @server.tool(annotations=edit)
+    def delete_joint(name: str) -> dict:
+        """Delete a joint by name."""
+        return call("delete_joint", name=name)
+
     @server.tool(annotations=edit)
     def set_camera(preset: str, fit_all: bool = True) -> dict:
         """Use top, bottom, front, back, left, right, or isometric view; optionally fit the assembly."""

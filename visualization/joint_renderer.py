@@ -22,9 +22,11 @@ class JointRenderer:
         self.frame_renderer = FrameRenderer(display)
         self.joint_objects: Dict[str, list] = {}
 
-    def render_joint(self, joint: Joint, visible: bool = True, bodies=None, ground_body=None):
-        self.remove_joint(joint.name)
+    def render_joint(self, joint: Joint, visible: bool = True, bodies=None, ground_body=None, update_viewer: bool = True):
+        self.remove_joint(joint.name, update_viewer=False)
         if not visible:
+            if update_viewer:
+                self.display.Context.UpdateCurrentViewer()
             return
 
         endpoint1, endpoint2 = self._world_endpoints(joint, bodies or [], ground_body)
@@ -35,15 +37,17 @@ class JointRenderer:
                 np.array(endpoint.rotation_matrix, dtype=float, copy=True),
                 f"Joint_{joint.name}_Body{side}",
             )
-            self.frame_renderer.render_frame(frame, visible=True)
+            self.frame_renderer.render_frame(frame, visible=True, update_viewer=False)
             if side == 2:
-                self.frame_renderer.highlight_frame(frame.name, True)
+                self.frame_renderer.highlight_frame(frame.name, True, update_viewer=False)
             entries.append(frame.name)
         connector = self._connector(endpoint1.origin, endpoint2.origin)
         if connector is not None:
             self.display.Context.Display(connector, False)
             entries.append(connector)
         self.joint_objects[joint.name] = entries
+        if update_viewer:
+            self.display.Context.UpdateCurrentViewer()
 
     def _world_endpoints(self, joint: Joint, bodies, ground_body):
         if joint.marker1 is None or joint.marker2 is None:
@@ -104,14 +108,14 @@ class JointRenderer:
     def clear_preview(self):
         self.remove_joint(self.PREVIEW_KEY)
 
-    def remove_joint(self, joint_name: str):
+    def remove_joint(self, joint_name: str, update_viewer: bool = True):
         objects = self.joint_objects.pop(joint_name, ())
         for obj in objects:
             if isinstance(obj, str):
-                self.frame_renderer.remove_frame(obj)
+                self.frame_renderer.remove_frame(obj, update_viewer=False)
             else:
                 self.display.Context.Remove(obj, False)
-        if objects:
+        if objects and update_viewer:
             self.display.Context.UpdateCurrentViewer()
 
     def clear(self):
