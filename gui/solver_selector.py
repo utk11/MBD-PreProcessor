@@ -5,9 +5,7 @@ from PySide6.QtWidgets import QComboBox
 
 SOLVER_CHOICES = (
     ("dense", "Dense (default)"),
-    ("superlu", "SuperLU"),
-    ("cg", "Conjugate Gradient (CG)"),
-    ("lsmr", "LSMR"),
+    ("sparse", "Sparse (SuiteSparse)"),
 )
 
 

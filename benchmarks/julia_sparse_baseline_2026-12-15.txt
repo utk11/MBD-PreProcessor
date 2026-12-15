@@ -1,0 +1,31 @@
+Julia version: 1.13.2
+BLAS threads:  1
+Model family:  coupled planar 4-bar chain (3K bodies, 5K-1 revolute joints, 18K cols)
+
+=== Chain K=5 (bodies=15, joints=24, nrows=144, ncols=90) ===
+solver   op          median_ms     p95_ms    alloc_KiB    iters       ok
+dense    assembly        0.658      0.777        422.2      6.0     true
+dense    drag            0.955      0.992        729.2      6.0     true
+sparse   assembly        0.696      0.708       1472.0      6.0     true
+sparse   drag            0.847      0.888       1602.5      6.0     true
+
+=== Chain K=25 (bodies=75, joints=124, nrows=744, ncols=450) ===
+solver   op          median_ms     p95_ms    alloc_KiB    iters       ok
+dense    assembly       40.183     65.848       3622.6     10.0     true
+dense    drag           62.083     66.917       7148.2     11.0     true
+sparse   assembly        5.619      6.232      12600.3     10.0     true
+sparse   drag            8.218     14.230      15151.1     11.0     true
+
+=== Chain K=100 (bodies=300, joints=499, nrows=2994, ncols=1800) ===
+solver   op          median_ms     p95_ms    alloc_KiB    iters       ok
+dense    assembly         SKIP       SKIP            -        -        -
+dense    drag             SKIP       SKIP            -        -        -
+sparse   assembly       31.037     34.133      70958.8     14.0     true
+sparse   drag           41.584     68.239      79850.0     12.0     true
+
+=== Chain K=250 (bodies=750, joints=1249, nrows=7494, ncols=4500) ===
+solver   op          median_ms     p95_ms    alloc_KiB    iters       ok
+dense    assembly         SKIP       SKIP            -        -        -
+dense    drag             SKIP       SKIP            -        -        -
+sparse   assembly       90.189    113.680     203061.2     16.0     true
+sparse   drag          121.644    147.966     234476.3     12.0     true

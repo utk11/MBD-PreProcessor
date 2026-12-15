@@ -58,7 +58,7 @@ class FrameRenderer:
         self.unit_scale = scale
         print(f"FrameRenderer unit scale set to {scale}")
 
-    def render_frame(self, frame: Frame, visible: bool = True, local_trsf=None):
+    def render_frame(self, frame: Frame, visible: bool = True, local_trsf=None, update_viewer: bool = True):
         """
         Render a coordinate frame as RGB axes.
 
@@ -76,7 +76,7 @@ class FrameRenderer:
         """
         # Remove existing frame if already rendered
         if frame.name in self.frame_shapes:
-            self.remove_frame(frame.name)
+            self.remove_frame(frame.name, update_viewer=False)
 
         shapes = []
 
@@ -128,13 +128,8 @@ class FrameRenderer:
                     except Exception as e:
                         print(f"Warning: could not apply local_trsf to frame '{frame.name}': {e}")
 
-        self.display.Context.UpdateCurrentViewer()
-
-        print(
-            f"Frame '{frame.name}' rendered at origin_m={frame.origin} "
-            f"model={render_origin} trsf={'yes' if local_trsf is not None else 'no'} "
-            f"(visible: {visible})"
-        )
+        if update_viewer:
+            self.display.Context.UpdateCurrentViewer()
 
     def update_frame_local_trsf(self, frame_name: str, local_trsf, update_viewer: bool = True):
         """Re-apply a body's local transform to an already-rendered frame.
@@ -244,7 +239,7 @@ class FrameRenderer:
         
         print(f"All frames visibility set to: {'shown' if visible else 'hidden'}")
     
-    def highlight_frame(self, frame_name: str, highlighted: bool = True):
+    def highlight_frame(self, frame_name: str, highlighted: bool = True, update_viewer: bool = True):
         """
         Toggle highlight on a frame by changing its colors to bright yellow/white
         
@@ -277,9 +272,10 @@ class FrameRenderer:
             self.frame_highlighted[frame_name] = False
             print(f"Frame '{frame_name}' unhighlighted")
         
-        self.display.Context.UpdateCurrentViewer()
+        if update_viewer:
+            self.display.Context.UpdateCurrentViewer()
     
-    def remove_frame(self, frame_name: str):
+    def remove_frame(self, frame_name: str, update_viewer: bool = True):
         """
         Remove a frame from the display
         
@@ -290,7 +286,7 @@ class FrameRenderer:
             return
         
         for shape in self.frame_shapes[frame_name]:
-            self.display.Context.Erase(shape, True)
+            self.display.Context.Erase(shape, False)
         
         del self.frame_shapes[frame_name]
         del self.frame_visible[frame_name]
@@ -299,9 +295,8 @@ class FrameRenderer:
         if frame_name in self.frame_original_colors:
             del self.frame_original_colors[frame_name]
         
-        self.display.Context.UpdateCurrentViewer()
-        
-        print(f"Frame '{frame_name}' removed")
+        if update_viewer:
+            self.display.Context.UpdateCurrentViewer()
     
     def clear_all_frames(self):
         """Remove all frames from the display"""

@@ -1,0 +1,304 @@
+Julia version: 1.13.2
+BLAS threads:  1
+Model: Chain K=25 (bodies=75, joints=124, nrows=744, ncols=450)
+
+=== Per-Call Allocation Summary (K=25, after warmup) ===
+solver   op         trace  analyze   alloc_bytes  alloc_KiB    iters     ok
+dense    assembly   false  false         3709552    3622.61       10   true
+dense    drag       false  false         7878160    7693.52       12   true
+dense    assembly   true   false         3709920    3622.97       10   true
+dense    drag       true   false         7878528    7693.88       12   true
+dense    assembly   false  true        711747800  695066.21       10   true
+dense    drag       false  true        715916408  699137.12       12   true
+dense    assembly   true   true        711748168  695066.57       10   true
+dense    drag       true   true        715916776  699137.48       12   true
+sparse   assembly   false  false         4147088    4049.89       10   true
+sparse   drag       false  false         8585872    8384.64       12   true
+sparse   assembly   true   false         4147456    4050.25       10   true
+sparse   drag       true   false         8586240    8385.00       12   true
+sparse   assembly   false  true        712185336  695493.49       10   true
+sparse   drag       false  true        716624120  699828.24       12   true
+sparse   assembly   true   true        712185704  695493.85       10   true
+sparse   drag       true   true        716624488  699828.60       12   true
+
+--- Profile.Allocs: dense assembly (trace=false, analyze=false) ---
+Exact @allocated: 3709552 bytes (3622.61 KiB) | Profiled: 3637680 bytes (3552.42 KiB) across 95543 allocs
+Top engine sites (first frame in julia_engine/src):
+       bytes     pct    count  site
+     1805440  49.63%    11160  julia_engine/src/Engine.jl:185 (evaluate_plan!)
+      570240  15.68%    35640  julia_engine/src/Engine.jl:238 (assemble_dense!)
+      570240  15.68%    35640  julia_engine/src/Engine.jl:231 (assemble_dense!)
+      277760   7.64%     7440  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual)
+      205200   5.64%     4050  julia_engine/src/Engine.jl:555 (_apply_trial!)
+      118800   3.27%      675  julia_engine/src/SO3.jl:92 (project_to_so3)
+       54000   1.48%      675  julia_engine/src/Engine.jl:557 (_apply_trial!)
+       23872   0.66%      236  julia_engine/src/Engine.jl:1011 (_collect_poses)
+        5872   0.16%       11  julia_engine/src/Engine.jl:669 (_joint_norms)
+        4416   0.12%        5  julia_engine/src/Engine.jl:1060 (#solve_assembly!#2)
+         648   0.02%        2  julia_engine/src/Engine.jl:995 (#_solve_plan!#1)
+         616   0.02%        1  julia_engine/src/Engine.jl:1061 (#solve_assembly!#2)
+         112   0.00%        1  julia_engine/src/Engine.jl:121 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:962 (#_solve_plan!#1)
+          80   0.00%        1  julia_engine/src/Engine.jl:653 (_joint_norms)
+          80   0.00%        1  julia_engine/src/Engine.jl:1047 (#solve_assembly!#2)
+          80   0.00%        1  julia_engine/src/Engine.jl:138 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:1008 (_collect_poses)
+          32   0.00%        1  julia_engine/src/Engine.jl:1069 (#solve_assembly!#2)
+          32   0.00%        1  julia_engine/src/Engine.jl:1048 (#solve_assembly!#2)
+Top detailed sites (engine_site -> leaf_site [type]):
+       bytes     pct    count  detail
+      833280  22.91%     1240  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{6, Float64}, SMatrix{6, 6, Float64, 36}, SMatrix{6, 6, Float64, 36}}]
+      714240  19.63%     2480  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{6, 6, Float64, 36}]
+      570240  15.68%    35640  julia_engine/src/Engine.jl:231 (assemble_dense!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Float64]
+      570240  15.68%    35640  julia_engine/src/Engine.jl:238 (assemble_dense!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Float64]
+      198400   5.45%     6200  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      198400   5.45%     6200  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      118800   3.27%      675  julia_engine/src/SO3.jl:92 (project_to_so3) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [StaticArrays.SVD{Float64, SMatrix{3, 3, Float64, 9}, SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       81000   2.23%     2700  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       79360   2.18%     1240  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       75600   2.08%      675  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       59520   1.64%     1240  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       54000   1.48%      675  julia_engine/src/Engine.jl:557 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       48600   1.34%      675  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       15600   0.43%      150  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+        4096   0.11%        2  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4096   0.11%        2  julia_engine/src/Engine.jl:1060 (#solve_assembly!#2) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4096   0.11%        2  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        2400   0.07%       75  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+         696   0.02%        3  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Memory{Float64}]
+         696   0.02%        3  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Memory{Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64}}}]
+
+--- Profile.Allocs: dense drag (trace=false, analyze=false) ---
+Exact @allocated: 7878160 bytes (7693.52 KiB) | Profiled: 7697728 bytes (7517.31 KiB) across 162490 allocs
+Top engine sites (first frame in julia_engine/src):
+       bytes     pct    count  site
+     4874688  63.33%    30132  julia_engine/src/Engine.jl:185 (evaluate_plan!)
+      912384  11.85%    57024  julia_engine/src/Engine.jl:238 (assemble_dense!)
+      912384  11.85%    57024  julia_engine/src/Engine.jl:231 (assemble_dense!)
+      333312   4.33%     8928  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual)
+      250800   3.26%     4950  julia_engine/src/Engine.jl:555 (_apply_trial!)
+      198000   2.57%     1125  julia_engine/src/SO3.jl:92 (project_to_so3)
+       91200   1.18%     1800  julia_engine/src/Engine.jl:645 (_correct_drag_trial!)
+       66000   0.86%      825  julia_engine/src/Engine.jl:557 (_apply_trial!)
+       24000   0.31%      300  julia_engine/src/Engine.jl:647 (_correct_drag_trial!)
+       23872   0.31%      236  julia_engine/src/Engine.jl:1011 (_collect_poses)
+        5872   0.08%       11  julia_engine/src/Engine.jl:669 (_joint_norms)
+        2016   0.03%       60  julia_engine/src/Engine.jl:840 (#_solve_plan!#1)
+        1848   0.02%       55  julia_engine/src/Engine.jl:935 (#_solve_plan!#1)
+         856   0.01%       10  julia_engine/src/Engine.jl:995 (#_solve_plan!#1)
+         112   0.00%        1  julia_engine/src/Engine.jl:121 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:962 (#_solve_plan!#1)
+          80   0.00%        1  julia_engine/src/Engine.jl:653 (_joint_norms)
+          80   0.00%        1  julia_engine/src/Engine.jl:138 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:1008 (_collect_poses)
+          32   0.00%        1  julia_engine/src/Engine.jl:1134 (#solve_drag!#3)
+Top detailed sites (engine_site -> leaf_site [type]):
+       bytes     pct    count  detail
+     2249856  29.23%     3348  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{6, Float64}, SMatrix{6, 6, Float64, 36}, SMatrix{6, 6, Float64, 36}}]
+     1928448  25.05%     6696  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{6, 6, Float64, 36}]
+      912384  11.85%    57024  julia_engine/src/Engine.jl:231 (assemble_dense!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Float64]
+      912384  11.85%    57024  julia_engine/src/Engine.jl:238 (assemble_dense!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Float64]
+      535680   6.96%    16740  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      238080   3.09%     7440  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      198000   2.57%     1125  julia_engine/src/SO3.jl:92 (project_to_so3) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [StaticArrays.SVD{Float64, SMatrix{3, 3, Float64, 9}, SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+      160704   2.09%     3348  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       99000   1.29%     3300  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       95232   1.24%     1488  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       92400   1.20%      825  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       66000   0.86%      825  julia_engine/src/Engine.jl:557 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       59400   0.77%      825  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       36000   0.47%     1200  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       33600   0.44%      300  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       24000   0.31%      300  julia_engine/src/Engine.jl:647 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       21600   0.28%      300  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       15600   0.20%      150  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+        4096   0.05%        2  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4096   0.05%        2  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+
+--- Profile.Allocs: sparse assembly (trace=false, analyze=false) ---
+Exact @allocated: 4147088 bytes (4049.89 KiB) | Profiled: 2500176 bytes (2441.58 KiB) across 24345 allocs
+Top engine sites (first frame in julia_engine/src):
+       bytes     pct    count  site
+     1805440  72.21%    11160  julia_engine/src/Engine.jl:185 (evaluate_plan!)
+      277760  11.11%     7440  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual)
+      205200   8.21%     4050  julia_engine/src/Engine.jl:555 (_apply_trial!)
+      118800   4.75%      675  julia_engine/src/SO3.jl:92 (project_to_so3)
+       54000   2.16%      675  julia_engine/src/Engine.jl:557 (_apply_trial!)
+       23872   0.95%      236  julia_engine/src/Engine.jl:1011 (_collect_poses)
+        5872   0.23%       11  julia_engine/src/Engine.jl:669 (_joint_norms)
+        4416   0.18%        5  julia_engine/src/Engine.jl:1060 (#solve_assembly!#2)
+        1440   0.06%       60  julia_engine/src/LinearSolvers.jl:403 (solve_sparse_damped!)
+         800   0.03%       20  julia_engine/src/LinearSolvers.jl:400 (solve_sparse_damped!)
+         648   0.03%        2  julia_engine/src/Engine.jl:995 (#_solve_plan!#1)
+         616   0.02%        1  julia_engine/src/Engine.jl:1061 (#solve_assembly!#2)
+         368   0.01%        1  julia_engine/src/Engine.jl:367 (get_sparse_plan_cache!)
+         368   0.01%        1  julia_engine/src/Engine.jl:742 (#_solve_plan!#1)
+         112   0.00%        1  julia_engine/src/Engine.jl:121 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:962 (#_solve_plan!#1)
+          80   0.00%        1  julia_engine/src/Engine.jl:653 (_joint_norms)
+          80   0.00%        1  julia_engine/src/Engine.jl:1047 (#solve_assembly!#2)
+          80   0.00%        1  julia_engine/src/Engine.jl:138 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:1008 (_collect_poses)
+Top detailed sites (engine_site -> leaf_site [type]):
+       bytes     pct    count  detail
+      833280  33.33%     1240  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{6, Float64}, SMatrix{6, 6, Float64, 36}, SMatrix{6, 6, Float64, 36}}]
+      714240  28.57%     2480  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{6, 6, Float64, 36}]
+      198400   7.94%     6200  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      198400   7.94%     6200  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      118800   4.75%      675  julia_engine/src/SO3.jl:92 (project_to_so3) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [StaticArrays.SVD{Float64, SMatrix{3, 3, Float64, 9}, SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       81000   3.24%     2700  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       79360   3.17%     1240  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       75600   3.02%      675  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       59520   2.38%     1240  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       54000   2.16%      675  julia_engine/src/Engine.jl:557 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       48600   1.94%      675  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       15600   0.62%      150  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+        4096   0.16%        2  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4096   0.16%        2  julia_engine/src/Engine.jl:1060 (#solve_assembly!#2) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4096   0.16%        2  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        2400   0.10%       75  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+         696   0.03%        3  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Memory{Float64}]
+         696   0.03%        3  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Memory{String}]
+         696   0.03%        3  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Memory{Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64}}}]
+         696   0.03%        3  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Memory{Int64}]
+
+--- Profile.Allocs: sparse drag (trace=false, analyze=false) ---
+Exact @allocated: 8586384 bytes (8385.14 KiB) | Profiled: 5885376 bytes (5747.44 KiB) across 48594 allocs
+Top engine sites (first frame in julia_engine/src):
+       bytes     pct    count  site
+     4874688  82.83%    30132  julia_engine/src/Engine.jl:185 (evaluate_plan!)
+      333312   5.66%     8928  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual)
+      250800   4.26%     4950  julia_engine/src/Engine.jl:555 (_apply_trial!)
+      198000   3.36%     1125  julia_engine/src/SO3.jl:92 (project_to_so3)
+       91200   1.55%     1800  julia_engine/src/Engine.jl:645 (_correct_drag_trial!)
+       66000   1.12%      825  julia_engine/src/Engine.jl:557 (_apply_trial!)
+       24000   0.41%      300  julia_engine/src/Engine.jl:647 (_correct_drag_trial!)
+       23872   0.41%      236  julia_engine/src/Engine.jl:1011 (_collect_poses)
+        5872   0.10%       11  julia_engine/src/Engine.jl:669 (_joint_norms)
+        4416   0.08%       12  julia_engine/src/Engine.jl:367 (get_sparse_plan_cache!)
+        4048   0.07%       11  julia_engine/src/Engine.jl:585 (_correct_drag_trial!)
+        2304   0.04%       96  julia_engine/src/LinearSolvers.jl:403 (solve_sparse_damped!)
+        2016   0.03%       60  julia_engine/src/Engine.jl:840 (#_solve_plan!#1)
+        1848   0.03%       55  julia_engine/src/Engine.jl:935 (#_solve_plan!#1)
+        1280   0.02%       32  julia_engine/src/LinearSolvers.jl:400 (solve_sparse_damped!)
+         856   0.01%       10  julia_engine/src/Engine.jl:995 (#_solve_plan!#1)
+         368   0.01%        1  julia_engine/src/Engine.jl:764 (#_solve_plan!#1)
+         112   0.00%        1  julia_engine/src/Engine.jl:121 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:962 (#_solve_plan!#1)
+          80   0.00%        1  julia_engine/src/Engine.jl:653 (_joint_norms)
+Top detailed sites (engine_site -> leaf_site [type]):
+       bytes     pct    count  detail
+     2249856  38.23%     3348  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{6, Float64}, SMatrix{6, 6, Float64, 36}, SMatrix{6, 6, Float64, 36}}]
+     1928448  32.77%     6696  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{6, 6, Float64, 36}]
+      535680   9.10%    16740  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      238080   4.05%     7440  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      198000   3.36%     1125  julia_engine/src/SO3.jl:92 (project_to_so3) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [StaticArrays.SVD{Float64, SMatrix{3, 3, Float64, 9}, SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+      160704   2.73%     3348  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       99000   1.68%     3300  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       95232   1.62%     1488  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       92400   1.57%      825  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       66000   1.12%      825  julia_engine/src/Engine.jl:557 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       59400   1.01%      825  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       36000   0.61%     1200  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       33600   0.57%      300  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       24000   0.41%      300  julia_engine/src/Engine.jl:647 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       21600   0.37%      300  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       15600   0.27%      150  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+        4416   0.08%       12  julia_engine/src/Engine.jl:367 (get_sparse_plan_cache!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SparsePlanCache]
+        4096   0.07%        2  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4096   0.07%        2  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4048   0.07%       11  julia_engine/src/Engine.jl:585 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SparsePlanCache]
+
+--- Profile.Allocs: sparse drag (trace=true, analyze=false) ---
+Exact @allocated: 8586752 bytes (8385.50 KiB) | Profiled: 5885696 bytes (5747.75 KiB) across 48597 allocs
+Top engine sites (first frame in julia_engine/src):
+       bytes     pct    count  site
+     4874688  82.82%    30132  julia_engine/src/Engine.jl:185 (evaluate_plan!)
+      333312   5.66%     8928  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual)
+      250800   4.26%     4950  julia_engine/src/Engine.jl:555 (_apply_trial!)
+      198000   3.36%     1125  julia_engine/src/SO3.jl:92 (project_to_so3)
+       91200   1.55%     1800  julia_engine/src/Engine.jl:645 (_correct_drag_trial!)
+       66000   1.12%      825  julia_engine/src/Engine.jl:557 (_apply_trial!)
+       24000   0.41%      300  julia_engine/src/Engine.jl:647 (_correct_drag_trial!)
+       23872   0.41%      236  julia_engine/src/Engine.jl:1011 (_collect_poses)
+        5872   0.10%       11  julia_engine/src/Engine.jl:669 (_joint_norms)
+        4416   0.08%       12  julia_engine/src/Engine.jl:367 (get_sparse_plan_cache!)
+        4048   0.07%       11  julia_engine/src/Engine.jl:585 (_correct_drag_trial!)
+        2304   0.04%       96  julia_engine/src/LinearSolvers.jl:403 (solve_sparse_damped!)
+        2016   0.03%       60  julia_engine/src/Engine.jl:840 (#_solve_plan!#1)
+        1848   0.03%       55  julia_engine/src/Engine.jl:935 (#_solve_plan!#1)
+        1280   0.02%       32  julia_engine/src/LinearSolvers.jl:400 (solve_sparse_damped!)
+         856   0.01%       10  julia_engine/src/Engine.jl:995 (#_solve_plan!#1)
+         368   0.01%        1  julia_engine/src/Engine.jl:764 (#_solve_plan!#1)
+         320   0.01%        3  julia_engine/src/Engine.jl:145 (_add_phase!)
+         112   0.00%        1  julia_engine/src/Engine.jl:121 (PhaseTraceJL)
+          80   0.00%        1  julia_engine/src/Engine.jl:962 (#_solve_plan!#1)
+Top detailed sites (engine_site -> leaf_site [type]):
+       bytes     pct    count  detail
+     2249856  38.23%     3348  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{6, Float64}, SMatrix{6, 6, Float64, 36}, SMatrix{6, 6, Float64, 36}}]
+     1928448  32.76%     6696  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{6, 6, Float64, 36}]
+      535680   9.10%    16740  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      238080   4.05%     7440  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      198000   3.36%     1125  julia_engine/src/SO3.jl:92 (project_to_so3) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [StaticArrays.SVD{Float64, SMatrix{3, 3, Float64, 9}, SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+      160704   2.73%     3348  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       99000   1.68%     3300  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       95232   1.62%     1488  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       92400   1.57%      825  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       66000   1.12%      825  julia_engine/src/Engine.jl:557 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       59400   1.01%      825  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       36000   0.61%     1200  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       33600   0.57%      300  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       24000   0.41%      300  julia_engine/src/Engine.jl:647 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       21600   0.37%      300  julia_engine/src/Engine.jl:645 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       15600   0.27%      150  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+        4416   0.08%       12  julia_engine/src/Engine.jl:367 (get_sparse_plan_cache!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SparsePlanCache]
+        4096   0.07%        2  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4096   0.07%        2  julia_engine/src/Engine.jl:669 (_joint_norms) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+        4048   0.07%       11  julia_engine/src/Engine.jl:585 (_correct_drag_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SparsePlanCache]
+
+--- Profile.Allocs: sparse assembly (trace=false, analyze=true) ---
+Exact @allocated: 712185656 bytes (695493.80 KiB) | Profiled: 710506536 bytes (693854.04 KiB) across 34715 allocs
+Top engine sites (first frame in julia_engine/src):
+       bytes     pct    count  site
+   372553536  52.43%     1736  julia_engine/src/Engine.jl:726 (_analyze_plan)
+   329452128  46.37%      372  julia_engine/src/Engine.jl:719 (_analyze_plan)
+     3027600   0.43%       14  julia_engine/src/Engine.jl:710 (_analyze_plan)
+     2678472   0.38%        3  julia_engine/src/Engine.jl:708 (_analyze_plan)
+     1985984   0.28%    12276  julia_engine/src/Engine.jl:185 (evaluate_plan!)
+      277760   0.04%     7440  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual)
+      205200   0.03%     4050  julia_engine/src/Engine.jl:555 (_apply_trial!)
+      118800   0.02%      675  julia_engine/src/SO3.jl:92 (project_to_so3)
+       57024   0.01%     3564  julia_engine/src/Engine.jl:238 (assemble_dense!)
+       57024   0.01%     3564  julia_engine/src/Engine.jl:231 (assemble_dense!)
+       54000   0.01%      675  julia_engine/src/Engine.jl:557 (_apply_trial!)
+       23872   0.00%      236  julia_engine/src/Engine.jl:1011 (_collect_poses)
+        5872   0.00%       11  julia_engine/src/Engine.jl:669 (_joint_norms)
+        4416   0.00%        5  julia_engine/src/Engine.jl:1060 (#solve_assembly!#2)
+        1440   0.00%       60  julia_engine/src/LinearSolvers.jl:403 (solve_sparse_damped!)
+         800   0.00%       20  julia_engine/src/LinearSolvers.jl:400 (solve_sparse_damped!)
+         648   0.00%        2  julia_engine/src/Engine.jl:995 (#_solve_plan!#1)
+         616   0.00%        1  julia_engine/src/Engine.jl:1061 (#solve_assembly!#2)
+         368   0.00%        1  julia_engine/src/Engine.jl:367 (get_sparse_plan_cache!)
+         368   0.00%        1  julia_engine/src/Engine.jl:742 (#_solve_plan!#1)
+Top detailed sites (engine_site -> leaf_site [type]):
+       bytes     pct    count  detail
+   372511872  52.43%      496  julia_engine/src/Engine.jl:726 (_analyze_plan) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+   329443200  46.37%      124  julia_engine/src/Engine.jl:719 (_analyze_plan) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+     3027264   0.43%        4  julia_engine/src/Engine.jl:710 (_analyze_plan) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+     2678400   0.38%        1  julia_engine/src/Engine.jl:708 (_analyze_plan) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Profile.Allocs.BufferType]
+      916608   0.13%     1364  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{6, Float64}, SMatrix{6, 6, Float64, 36}, SMatrix{6, 6, Float64, 36}}]
+      785664   0.11%     2728  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{6, 6, Float64, 36}]
+      218240   0.03%     6820  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      198400   0.03%     6200  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+      118800   0.02%      675  julia_engine/src/SO3.jl:92 (project_to_so3) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [StaticArrays.SVD{Float64, SMatrix{3, 3, Float64, 9}, SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       81000   0.01%     2700  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{3, Float64}]
+       79360   0.01%     1240  julia_engine/src/Constraints.jl:92 (evaluate_joint_residual) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       75600   0.01%      675  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       65472   0.01%     1364  julia_engine/src/Engine.jl:185 (evaluate_plan!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SVector{6, Float64}]
+       57024   0.01%     3564  julia_engine/src/Engine.jl:231 (assemble_dense!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Float64]
+       57024   0.01%     3564  julia_engine/src/Engine.jl:238 (assemble_dense!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Float64]
+       54000   0.01%      675  julia_engine/src/Engine.jl:557 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       48600   0.01%      675  julia_engine/src/Engine.jl:555 (_apply_trial!) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [SMatrix{3, 3, Float64, 9}]
+       17856   0.00%      372  julia_engine/src/Engine.jl:726 (_analyze_plan) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Matrix{Float64}]
+       15600   0.00%      150  julia_engine/src/Engine.jl:1011 (_collect_poses) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Tuple{SVector{3, Float64}, SMatrix{3, 3, Float64, 9}}]
+       12896   0.00%      496  julia_engine/src/Engine.jl:726 (_analyze_plan) -> gc-alloc-profiler.h:43 (maybe_record_alloc_to_profile) [Memory{Float64}]

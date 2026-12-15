@@ -1,0 +1,3604 @@
+{
+  "schema_version": 2,
+  "version": "2.0",
+  "step_file": "/home/kash/Documents/MBD-PreProcessor/benchmarks/strandbeest_pair.step",
+  "step_file_relative": "strandbeest_pair.step",
+  "step_fingerprint": "7fd39ff49f1bff2d13e39397083706a560f6a3179cf6327b753aab8639c02587",
+  "unit_scale": 0.001,
+  "bodies": [
+    {
+      "id": 0,
+      "name": "Body_0",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.03034034376286748,
+          0.0029999999999999966,
+          0.04144719457366647
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_0_LocalFrame",
+        "origin": [
+          0.03034034376286748,
+          0.0029999999999999966,
+          0.04144719457366647
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 1,
+      "name": "Body_1",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.030356503452820174,
+          0.0009291117876023165,
+          0.04234119995495557
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_1_LocalFrame",
+        "origin": [
+          0.030356503452820174,
+          0.0009291117876023165,
+          0.04234119995495557
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "Body_2",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.0028018512643454858,
+          -0.0030000000000005014,
+          0.013543855746477129
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_2_LocalFrame",
+        "origin": [
+          0.0028018512643454858,
+          -0.0030000000000005014,
+          0.013543855746477129
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "Body_3",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.019874627402548493,
+          -0.001000000000000004,
+          0.050156851406937375
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_3_LocalFrame",
+        "origin": [
+          0.019874627402548493,
+          -0.001000000000000004,
+          0.050156851406937375
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "Body_4",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          -0.04125008057527995,
+          0.0010000000000000009,
+          -0.008109729130246511
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_4_LocalFrame",
+        "origin": [
+          -0.04125008057527995,
+          0.0010000000000000009,
+          -0.008109729130246511
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "Body_5",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          -0.016429191155770618,
+          -0.001000000000000001,
+          0.01735885500363772
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_5_LocalFrame",
+        "origin": [
+          -0.016429191155770618,
+          -0.001000000000000001,
+          0.01735885500363772
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "Body_6",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          -0.05013615502415938,
+          -0.0010000000000000033,
+          0.035746591382133666
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_6_LocalFrame",
+        "origin": [
+          -0.05013615502415938,
+          -0.0010000000000000033,
+          0.035746591382133666
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "Body_7",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          -0.014061815274459927,
+          0.0009849233152296692,
+          0.054522618462378956
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_7_LocalFrame",
+        "origin": [
+          -0.014061815274459927,
+          0.0009849233152296692,
+          0.054522618462378956
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "Body_8",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.040968147840555746,
+          -0.0050000000000000044,
+          0.05020824738939336
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_8_LocalFrame",
+        "origin": [
+          0.040968147840555746,
+          -0.0050000000000000044,
+          0.05020824738939336
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "Body_9",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.1021201452167596,
+          -0.0029999999999999988,
+          -0.008078502208823989
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_9_LocalFrame",
+        "origin": [
+          0.1021201452167596,
+          -0.0029999999999999988,
+          -0.008078502208823989
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "Body_10",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.058086557029902966,
+          -0.007000000000000001,
+          0.013616352847724843
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_10_LocalFrame",
+        "origin": [
+          0.058086557029902966,
+          -0.007000000000000001,
+          0.013616352847724843
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "Body_11",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.07722256925902413,
+          -0.005000000000000002,
+          0.01741257566251691
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_11_LocalFrame",
+        "origin": [
+          0.07722256925902413,
+          -0.005000000000000002,
+          0.01741257566251691
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "Body_12",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.1110057934998673,
+          -0.005000000000000004,
+          0.03566024236933863
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_12_LocalFrame",
+        "origin": [
+          0.1110057934998673,
+          -0.005000000000000004,
+          0.03566024236933863
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "Body_13",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          0.07481308704856143,
+          -0.0030150766847703756,
+          0.05450049420916854
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_13_LocalFrame",
+        "origin": [
+          0.07481308704856143,
+          -0.0030150766847703756,
+          0.05450049420916854
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    }
+  ],
+  "frames": [
+    {
+      "name": "Frame_Fixed_F1",
+      "origin": [
+        0.030366,
+        0.003,
+        0.042554
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": -1,
+      "coordinates": "world"
+    },
+    {
+      "name": "Frame_Fixed_F2",
+      "origin": [
+        0.030366,
+        0.003,
+        0.042554
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "P0_CrankMain_B0_B1_F1",
+      "origin": [
+        0.030366,
+        0.003,
+        0.042554
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "P0_CrankMain_B0_B1_F2",
+      "origin": [
+        0.030366,
+        0.003,
+        0.042554
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 1,
+      "coordinates": "world"
+    },
+    {
+      "name": "P1_LeftFrame_B0_B5_F1",
+      "origin": [
+        -0.00802,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "P1_LeftFrame_B0_B5_F2",
+      "origin": [
+        -0.00802,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 5,
+      "coordinates": "world"
+    },
+    {
+      "name": "P1_LeftFrame_B0_B7_F1",
+      "origin": [
+        -0.00802,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "P1_LeftFrame_B0_B7_F2",
+      "origin": [
+        -0.00802,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 7,
+      "coordinates": "world"
+    },
+    {
+      "name": "P2_RightFrame_B0_B11_F1",
+      "origin": [
+        0.068701,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "P2_RightFrame_B0_B11_F2",
+      "origin": [
+        0.068701,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 11,
+      "coordinates": "world"
+    },
+    {
+      "name": "P2_RightFrame_B0_B13_F1",
+      "origin": [
+        0.068701,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "P2_RightFrame_B0_B13_F2",
+      "origin": [
+        0.068701,
+        0.003,
+        0.035122
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 13,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B2_F1",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 1,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B2_F2",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 2,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B3_F1",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 1,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B3_F2",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 3,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B8_F1",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 1,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B8_F2",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 8,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B10_F1",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 1,
+      "coordinates": "world"
+    },
+    {
+      "name": "P3_CrankPin_B1_B10_F2",
+      "origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 10,
+      "coordinates": "world"
+    },
+    {
+      "name": "P4_LeftKnee_B2_B4_F1",
+      "origin": [
+        -0.024826,
+        -0.003,
+        -0.000407
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 2,
+      "coordinates": "world"
+    },
+    {
+      "name": "P4_LeftKnee_B2_B4_F2",
+      "origin": [
+        -0.024826,
+        -0.003,
+        -0.000407
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 4,
+      "coordinates": "world"
+    },
+    {
+      "name": "P4_LeftKnee_B2_B5_F1",
+      "origin": [
+        -0.024826,
+        -0.003,
+        -0.000407
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 2,
+      "coordinates": "world"
+    },
+    {
+      "name": "P4_LeftKnee_B2_B5_F2",
+      "origin": [
+        -0.024826,
+        -0.003,
+        -0.000407
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 5,
+      "coordinates": "world"
+    },
+    {
+      "name": "P5_LeftTop_B3_B7_F1",
+      "origin": [
+        0.00932,
+        -0.001,
+        0.07282
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 3,
+      "coordinates": "world"
+    },
+    {
+      "name": "P5_LeftTop_B3_B7_F2",
+      "origin": [
+        0.00932,
+        -0.001,
+        0.07282
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 7,
+      "coordinates": "world"
+    },
+    {
+      "name": "P6_LeftAnkle_B4_B6_F1",
+      "origin": [
+        -0.056984,
+        0.001,
+        0.017278
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 4,
+      "coordinates": "world"
+    },
+    {
+      "name": "P6_LeftAnkle_B4_B6_F2",
+      "origin": [
+        -0.056984,
+        0.001,
+        0.017278
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 6,
+      "coordinates": "world"
+    },
+    {
+      "name": "P7_LeftOuter_B6_B7_F1",
+      "origin": [
+        -0.043287,
+        -0.001,
+        0.054218
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 6,
+      "coordinates": "world"
+    },
+    {
+      "name": "P7_LeftOuter_B6_B7_F2",
+      "origin": [
+        -0.043287,
+        -0.001,
+        0.054218
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 7,
+      "coordinates": "world"
+    },
+    {
+      "name": "P8_RightTop_B8_B13_F1",
+      "origin": [
+        0.051498,
+        -0.005,
+        0.072883
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 8,
+      "coordinates": "world"
+    },
+    {
+      "name": "P8_RightTop_B8_B13_F2",
+      "origin": [
+        0.051498,
+        -0.005,
+        0.072883
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 13,
+      "coordinates": "world"
+    },
+    {
+      "name": "P9_RightKnee_B9_B10_F1",
+      "origin": [
+        0.085732,
+        -0.003,
+        -0.0003
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 9,
+      "coordinates": "world"
+    },
+    {
+      "name": "P9_RightKnee_B9_B10_F2",
+      "origin": [
+        0.085732,
+        -0.003,
+        -0.0003
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 10,
+      "coordinates": "world"
+    },
+    {
+      "name": "P9_RightKnee_B9_B11_F1",
+      "origin": [
+        0.085732,
+        -0.003,
+        -0.0003
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 9,
+      "coordinates": "world"
+    },
+    {
+      "name": "P9_RightKnee_B9_B11_F2",
+      "origin": [
+        0.085732,
+        -0.003,
+        -0.0003
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 11,
+      "coordinates": "world"
+    },
+    {
+      "name": "P10_RightAnkle_B9_B12_F1",
+      "origin": [
+        0.117972,
+        -0.003,
+        0.017235
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 9,
+      "coordinates": "world"
+    },
+    {
+      "name": "P10_RightAnkle_B9_B12_F2",
+      "origin": [
+        0.117972,
+        -0.003,
+        0.017235
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 12,
+      "coordinates": "world"
+    },
+    {
+      "name": "P11_RightOuter_B12_B13_F1",
+      "origin": [
+        0.104039,
+        -0.005,
+        0.054087
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 12,
+      "coordinates": "world"
+    },
+    {
+      "name": "P11_RightOuter_B12_B13_F2",
+      "origin": [
+        0.104039,
+        -0.005,
+        0.054087
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 13,
+      "coordinates": "world"
+    }
+  ],
+  "joints": [
+    {
+      "name": "Frame_Fixed",
+      "type": "FIXED",
+      "body1_id": -1,
+      "body2_id": 0,
+      "axis": "+Z",
+      "frame_name": "Frame_Fixed_F1",
+      "frame_origin": [
+        0.030366,
+        0.003,
+        0.042554
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "Frame_Fixed_Body1",
+        "origin": [
+          0.030366,
+          0.003,
+          0.042554
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "marker1_source": "Frame_Fixed_F1",
+      "marker2": {
+        "name": "Frame_Fixed_Body2",
+        "origin": [
+          2.5656237132520854e-05,
+          3.469446951953614e-18,
+          0.0011068054263335333
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "marker2_source": "Frame_Fixed_F2"
+    },
+    {
+      "name": "P0_CrankMain_B0_B1",
+      "type": "REVOLUTE",
+      "body1_id": 0,
+      "body2_id": 1,
+      "axis": "+Z",
+      "frame_name": "P0_CrankMain_B0_B1_F1",
+      "frame_origin": [
+        0.030366,
+        0.003,
+        0.042554
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P0_CrankMain_B0_B1_Body1",
+        "origin": [
+          2.5656237132520854e-05,
+          3.469446951953614e-18,
+          0.0011068054263335333
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P0_CrankMain_B0_B1_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P0_CrankMain_B0_B1_Body2",
+        "origin": [
+          9.496547179826953e-06,
+          0.0020708882123976835,
+          0.00021280004504443256
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P0_CrankMain_B0_B1_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P1_LeftFrame_B0_B5",
+      "type": "REVOLUTE",
+      "body1_id": 0,
+      "body2_id": 5,
+      "axis": "+Z",
+      "frame_name": "P1_LeftFrame_B0_B5_F1",
+      "frame_origin": [
+        -0.00802,
+        0.003,
+        0.035122
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P1_LeftFrame_B0_B5_Body1",
+        "origin": [
+          -0.03836034376286748,
+          3.469446951953614e-18,
+          -0.006325194573666468
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P1_LeftFrame_B0_B5_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P1_LeftFrame_B0_B5_Body2",
+        "origin": [
+          0.008409191155770619,
+          0.004000000000000001,
+          0.01776314499636228
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P1_LeftFrame_B0_B5_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P1_LeftFrame_B0_B7",
+      "type": "REVOLUTE",
+      "body1_id": 0,
+      "body2_id": 7,
+      "axis": "+Z",
+      "frame_name": "P1_LeftFrame_B0_B7_F1",
+      "frame_origin": [
+        -0.00802,
+        0.003,
+        0.035122
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P1_LeftFrame_B0_B7_Body1",
+        "origin": [
+          -0.03836034376286748,
+          3.469446951953614e-18,
+          -0.006325194573666468
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P1_LeftFrame_B0_B7_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P1_LeftFrame_B0_B7_Body2",
+        "origin": [
+          0.006041815274459928,
+          0.002015076684770331,
+          -0.019400618462378956
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P1_LeftFrame_B0_B7_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P2_RightFrame_B0_B11",
+      "type": "REVOLUTE",
+      "body1_id": 0,
+      "body2_id": 11,
+      "axis": "+Z",
+      "frame_name": "P2_RightFrame_B0_B11_F1",
+      "frame_origin": [
+        0.068701,
+        0.003,
+        0.035122
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P2_RightFrame_B0_B11_Body1",
+        "origin": [
+          0.038360656237132515,
+          3.469446951953614e-18,
+          -0.006325194573666468
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P2_RightFrame_B0_B11_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P2_RightFrame_B0_B11_Body2",
+        "origin": [
+          -0.008521569259024128,
+          0.008000000000000002,
+          0.01770942433748309
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P2_RightFrame_B0_B11_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P2_RightFrame_B0_B13",
+      "type": "REVOLUTE",
+      "body1_id": 0,
+      "body2_id": 13,
+      "axis": "+Z",
+      "frame_name": "P2_RightFrame_B0_B13_F1",
+      "frame_origin": [
+        0.068701,
+        0.003,
+        0.035122
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P2_RightFrame_B0_B13_Body1",
+        "origin": [
+          0.038360656237132515,
+          3.469446951953614e-18,
+          -0.006325194573666468
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P2_RightFrame_B0_B13_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P2_RightFrame_B0_B13_Body2",
+        "origin": [
+          -0.006112087048561435,
+          0.006015076684770375,
+          -0.01937849420916854
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P2_RightFrame_B0_B13_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P3_CrankPin_B1_B2",
+      "type": "REVOLUTE",
+      "body1_id": 1,
+      "body2_id": 2,
+      "axis": "+Z",
+      "frame_name": "P3_CrankPin_B1_B2_F1",
+      "frame_origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P3_CrankPin_B1_B2_Body1",
+        "origin": [
+          6.449654717982645e-05,
+          -0.006201111787602316,
+          -0.014844199954955568
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P3_CrankPin_B1_B2_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P3_CrankPin_B1_B2_Body2",
+        "origin": [
+          0.027619148735654513,
+          -0.0022719999999994984,
+          0.013953144253522872
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P3_CrankPin_B1_B2_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P3_CrankPin_B1_B3",
+      "type": "REVOLUTE",
+      "body1_id": 1,
+      "body2_id": 3,
+      "axis": "+Z",
+      "frame_name": "P3_CrankPin_B1_B3_F1",
+      "frame_origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P3_CrankPin_B1_B3_Body1",
+        "origin": [
+          6.449654717982645e-05,
+          -0.006201111787602316,
+          -0.014844199954955568
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P3_CrankPin_B1_B3_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P3_CrankPin_B1_B3_Body2",
+        "origin": [
+          0.010546372597451507,
+          -0.004271999999999996,
+          -0.022659851406937374
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P3_CrankPin_B1_B3_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P3_CrankPin_B1_B8",
+      "type": "REVOLUTE",
+      "body1_id": 1,
+      "body2_id": 8,
+      "axis": "+Z",
+      "frame_name": "P3_CrankPin_B1_B8_F1",
+      "frame_origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P3_CrankPin_B1_B8_Body1",
+        "origin": [
+          6.449654717982645e-05,
+          -0.006201111787602316,
+          -0.014844199954955568
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P3_CrankPin_B1_B8_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P3_CrankPin_B1_B8_Body2",
+        "origin": [
+          -0.010547147840555746,
+          -0.00027199999999999534,
+          -0.02271124738939336
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P3_CrankPin_B1_B8_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P3_CrankPin_B1_B10",
+      "type": "REVOLUTE",
+      "body1_id": 1,
+      "body2_id": 10,
+      "axis": "+Z",
+      "frame_name": "P3_CrankPin_B1_B10_F1",
+      "frame_origin": [
+        0.030421,
+        -0.005272,
+        0.027497
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P3_CrankPin_B1_B10_Body1",
+        "origin": [
+          6.449654717982645e-05,
+          -0.006201111787602316,
+          -0.014844199954955568
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P3_CrankPin_B1_B10_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P3_CrankPin_B1_B10_Body2",
+        "origin": [
+          -0.027665557029902966,
+          0.0017280000000000012,
+          0.013880647152275157
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P3_CrankPin_B1_B10_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P4_LeftKnee_B2_B4",
+      "type": "REVOLUTE",
+      "body1_id": 2,
+      "body2_id": 4,
+      "axis": "+Z",
+      "frame_name": "P4_LeftKnee_B2_B4_F1",
+      "frame_origin": [
+        -0.024826,
+        -0.003,
+        -0.000407
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P4_LeftKnee_B2_B4_Body1",
+        "origin": [
+          -0.027627851264345485,
+          5.0133508455729725e-16,
+          -0.013950855746477128
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P4_LeftKnee_B2_B4_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P4_LeftKnee_B2_B4_Body2",
+        "origin": [
+          0.01642408057527995,
+          -0.004000000000000001,
+          0.007702729130246511
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P4_LeftKnee_B2_B4_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P4_LeftKnee_B2_B5",
+      "type": "REVOLUTE",
+      "body1_id": 2,
+      "body2_id": 5,
+      "axis": "+Z",
+      "frame_name": "P4_LeftKnee_B2_B5_F1",
+      "frame_origin": [
+        -0.024826,
+        -0.003,
+        -0.000407
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P4_LeftKnee_B2_B5_Body1",
+        "origin": [
+          -0.027627851264345485,
+          5.0133508455729725e-16,
+          -0.013950855746477128
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P4_LeftKnee_B2_B5_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P4_LeftKnee_B2_B5_Body2",
+        "origin": [
+          -0.008396808844229383,
+          -0.001999999999999999,
+          -0.017765855003637723
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P4_LeftKnee_B2_B5_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P5_LeftTop_B3_B7",
+      "type": "REVOLUTE",
+      "body1_id": 3,
+      "body2_id": 7,
+      "axis": "+Z",
+      "frame_name": "P5_LeftTop_B3_B7_F1",
+      "frame_origin": [
+        0.00932,
+        -0.001,
+        0.07282
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P5_LeftTop_B3_B7_Body1",
+        "origin": [
+          -0.010554627402548493,
+          3.903127820947816e-18,
+          0.02266314859306262
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P5_LeftTop_B3_B7_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P5_LeftTop_B3_B7_Body2",
+        "origin": [
+          0.023381815274459927,
+          -0.001984923315229669,
+          0.01829738153762104
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P5_LeftTop_B3_B7_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P6_LeftAnkle_B4_B6",
+      "type": "REVOLUTE",
+      "body1_id": 4,
+      "body2_id": 6,
+      "axis": "+Z",
+      "frame_name": "P6_LeftAnkle_B4_B6_F1",
+      "frame_origin": [
+        -0.056984,
+        0.001,
+        0.017278
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P6_LeftAnkle_B4_B6_Body1",
+        "origin": [
+          -0.01573391942472005,
+          -8.673617379884035e-19,
+          0.025387729130246513
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P6_LeftAnkle_B4_B6_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P6_LeftAnkle_B4_B6_Body2",
+        "origin": [
+          -0.006847844975840622,
+          0.0020000000000000035,
+          -0.018468591382133664
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P6_LeftAnkle_B4_B6_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P7_LeftOuter_B6_B7",
+      "type": "REVOLUTE",
+      "body1_id": 6,
+      "body2_id": 7,
+      "axis": "+Z",
+      "frame_name": "P7_LeftOuter_B6_B7_F1",
+      "frame_origin": [
+        -0.043287,
+        -0.001,
+        0.054218
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P7_LeftOuter_B6_B7_Body1",
+        "origin": [
+          0.0068491550241593785,
+          3.2526065174565133e-18,
+          0.018471408617866336
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P7_LeftOuter_B6_B7_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P7_LeftOuter_B6_B7_Body2",
+        "origin": [
+          -0.029225184725540074,
+          -0.001984923315229669,
+          -0.0003046184623789541
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P7_LeftOuter_B6_B7_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P8_RightTop_B8_B13",
+      "type": "REVOLUTE",
+      "body1_id": 8,
+      "body2_id": 13,
+      "axis": "+Z",
+      "frame_name": "P8_RightTop_B8_B13_F1",
+      "frame_origin": [
+        0.051498,
+        -0.005,
+        0.072883
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P8_RightTop_B8_B13_Body1",
+        "origin": [
+          0.010529852159444256,
+          4.336808689942018e-18,
+          0.02267475261060664
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P8_RightTop_B8_B13_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P8_RightTop_B8_B13_Body2",
+        "origin": [
+          -0.02331508704856143,
+          -0.0019849233152296245,
+          0.018382505790831463
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P8_RightTop_B8_B13_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P9_RightKnee_B9_B10",
+      "type": "REVOLUTE",
+      "body1_id": 9,
+      "body2_id": 10,
+      "axis": "+Z",
+      "frame_name": "P9_RightKnee_B9_B10_F1",
+      "frame_origin": [
+        0.085732,
+        -0.003,
+        -0.0003
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P9_RightKnee_B9_B10_Body1",
+        "origin": [
+          -0.016388145216759603,
+          -1.3010426069826053e-18,
+          0.007778502208823989
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P9_RightKnee_B9_B10_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P9_RightKnee_B9_B10_Body2",
+        "origin": [
+          0.027645442970097037,
+          0.004000000000000001,
+          -0.013916352847724843
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P9_RightKnee_B9_B10_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P9_RightKnee_B9_B11",
+      "type": "REVOLUTE",
+      "body1_id": 9,
+      "body2_id": 11,
+      "axis": "+Z",
+      "frame_name": "P9_RightKnee_B9_B11_F1",
+      "frame_origin": [
+        0.085732,
+        -0.003,
+        -0.0003
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P9_RightKnee_B9_B11_Body1",
+        "origin": [
+          -0.016388145216759603,
+          -1.3010426069826053e-18,
+          0.007778502208823989
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P9_RightKnee_B9_B11_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P9_RightKnee_B9_B11_Body2",
+        "origin": [
+          0.008509430740975876,
+          0.0020000000000000018,
+          -0.01771257566251691
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P9_RightKnee_B9_B11_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P10_RightAnkle_B9_B12",
+      "type": "REVOLUTE",
+      "body1_id": 9,
+      "body2_id": 12,
+      "axis": "+Z",
+      "frame_name": "P10_RightAnkle_B9_B12_F1",
+      "frame_origin": [
+        0.117972,
+        -0.003,
+        0.017235
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P10_RightAnkle_B9_B12_Body1",
+        "origin": [
+          0.015851854783240388,
+          -1.3010426069826053e-18,
+          0.025313502208823987
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P10_RightAnkle_B9_B12_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P10_RightAnkle_B9_B12_Body2",
+        "origin": [
+          0.006966206500132688,
+          0.0020000000000000035,
+          -0.01842524236933863
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P10_RightAnkle_B9_B12_F2",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "P11_RightOuter_B12_B13",
+      "type": "REVOLUTE",
+      "body1_id": 12,
+      "body2_id": 13,
+      "axis": "+Z",
+      "frame_name": "P11_RightOuter_B12_B13_F1",
+      "frame_origin": [
+        0.104039,
+        -0.005,
+        0.054087
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "P11_RightOuter_B12_B13_Body1",
+        "origin": [
+          -0.006966793499867299,
+          3.469446951953614e-18,
+          0.018426757630661372
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "P11_RightOuter_B12_B13_F1",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "P11_RightOuter_B12_B13_Body2",
+        "origin": [
+          0.029225912951438573,
+          -0.0019849233152296245,
+          -0.000413494209168537
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "P11_RightOuter_B12_B13_F2",
+      "marker2_axis": "+Y"
+    }
+  ],
+  "forces": [],
+  "torques": []
+}

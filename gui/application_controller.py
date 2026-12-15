@@ -43,6 +43,7 @@ class ApplicationController(QObject):
         self._silent_requests = set()
         self._require_feasible_requests = set()
         self._locked_body_ids_by_request = {}
+        self.trace_enabled = False
 
     def attach_viewer(self) -> None:
         self.coordinator = RendererCoordinator(
@@ -183,6 +184,7 @@ class ApplicationController(QObject):
             analyze=intent.kind in ("assembly", "diagnose"),
             locked_body_ids=self._locked_body_ids_by_request.get(intent.request_id, ()),
             linear_solver=self.linear_solver_name,
+            trace=bool(self.trace_enabled),
         )
 
     def _on_result(self, report: SolveReport) -> bool:

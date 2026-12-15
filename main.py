@@ -865,7 +865,11 @@ class MainWindow(QMainWindow):
 
     def _refresh_settled_visuals(self):
         for joint in self.joints.values():
-            self.joint_renderer.render_joint(joint, bodies=self.bodies, ground_body=self.ground_body)
+            self.joint_renderer.render_joint(
+                joint, bodies=self.bodies, ground_body=self.ground_body, update_viewer=False
+            )
+        if self.joints:
+            self.display.Context.UpdateCurrentViewer()
         highlighted = self.body_renderer.currently_highlighted_id
         if highlighted is not None and self.body_renderer.com_marker_visible:
             body = self.document.body_by_id(highlighted)
@@ -2163,22 +2167,18 @@ class MainWindow(QMainWindow):
         self._start_import(step_file, loaded)
 
 
-def _require_jax():
-    """Require the shared JAX residual/Jacobian evaluator for all linear methods."""
+def _require_julia():
+    """Verify the Julia executable is available for the persistent kinematics engine."""
+    from core.kinematics.backends.julia_client import find_julia_executable
     try:
-        import jax  # noqa: F401
-        import jaxlib  # noqa: F401
-    except ImportError as exc:
-        raise SystemExit(
-            "JAX is required to run MBD-PreProcessor and is not installed.\n"
-            "Install it in this environment with: pip install jax==0.6.2\n"
-            f"Details: {exc}"
-        )
+        find_julia_executable()
+    except RuntimeError as exc:
+        raise SystemExit(f"Julia is required to run MBD-PreProcessor.\nDetails: {exc}")
 
 
 def main():
     """Application entry point"""
-    _require_jax()
+    _require_julia()
     import argparse
     parser = argparse.ArgumentParser(description="Multi-Body Dynamics Preprocessor")
     parser.add_argument("--enable-mcp", action="store_true", help="Enable local application control")

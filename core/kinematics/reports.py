@@ -60,6 +60,9 @@ class SolveReport:
     epoch: int = 0
     kind: str = ""
     finalize: bool = False
+    wall_s: float = 0.0
+    linear_solver: str = ""
+    dragged_body_id: Optional[int] = None
 
 
 def apply_stamp(report: SolveReport, stamp: Optional[RevisionStamp]) -> None:

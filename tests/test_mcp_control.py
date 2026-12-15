@@ -21,7 +21,18 @@ from gui.application_controller import ApplicationController
 from gui.control_bridge import ApplicationControlBridge, json_safe
 from control_client import call_application
 from tests.kinematics_fixtures import build_pendulum, GROUND_POSE
-from tests.test_refactor_regressions import spin_until
+
+
+def spin_until(predicate, timeout_ms: int = 10000) -> bool:
+    import time
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    QCoreApplication.processEvents()
+    return bool(predicate())
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -185,7 +196,7 @@ class ControlTests(unittest.TestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    self.assertEqual(len(tools.tools), 11)
+                    self.assertEqual(len(tools.tools), 19)
                     state = await session.call_tool("get_state", {})
                     self.assertFalse(state.isError)
                     self.assertEqual(json.loads(state.content[0].text)["bodies"][0]["id"], 1)

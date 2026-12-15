@@ -1,12 +1,11 @@
 """Kinematic constraint solver package.
 
-A SolveSpace-style position-level assembly solver: full-Cartesian body-6DOF
-coordinates, per-joint analytic residuals and Jacobians, and a damped
-Levenberg-Marquardt loop. Constraint evaluation is compiled with JAX. The
-iteration and the dense linear step stay in NumPy.
+A SolveSpace-style position-level assembly solver backed by a persistent Julia
+worker using ForwardDiff automatic differentiation on SE(3) and fused
+dense/sparse Levenberg-Marquardt iteration.
 
 Public API:
-    KinematicSolver       -- the only production solver session
+    KinematicSolver       -- production solver session
     SolveReport           -- solve outcome, including an explicit trace
     capture_joint_markers -- helper to populate Joint.marker1/marker2
 """
@@ -24,22 +23,12 @@ __all__ = [
 ]
 
 
-def make_solver(bodies, joints, state, backend="jax", ground_id=-1,
+def make_solver(bodies, joints, state, backend="julia", ground_id=-1,
                 ground_pose=None, locked_body_ids=None, **options):
-    """Build the JAX-backed solver session.
-
-    ``backend`` must be ``jax``. The previous NumPy-only solver has been
-    removed, and a missing JAX install raises ``ImportError`` instead of
-    selecting another implementation.
-    """
+    """Build the persistent Julia AD solver session."""
     key = str(backend).strip().lower()
-    if key in ("legacy", "a", "existing", "numpy"):
-        raise RuntimeError(
-            "The legacy NumPy kinematic solver has been removed. "
-            "Use the JAX-backed solver (backend='jax')."
-        )
-    if key not in ("jax", "jax_cpu"):
-        raise ValueError("backend must be 'jax'.")
+    if key not in ("julia", "julia_ad"):
+        raise ValueError(f"Unsupported kinematics backend {backend!r}. Use 'julia'.")
     return KinematicSolver(
         bodies, joints, state,
         ground_id=ground_id,
@@ -50,12 +39,7 @@ def make_solver(bodies, joints, state, backend="jax", ground_id=-1,
 
 
 def capture_joint_markers(joint, body1_pose, body2_pose):
-    """Populate ``joint.marker1`` and ``joint.marker2`` from current world poses.
-
-    body1_pose / body2_pose are ``(origin, rotation_matrix)`` tuples of the two
-    connected bodies at joint-creation time. For a ground body pass
-    ``(np.zeros(3), np.eye(3))``.
-    """
+    """Populate ``joint.marker1`` and ``joint.marker2`` from current world poses."""
     joint.marker1 = markers.capture_marker(joint.frame, body1_pose[0], body1_pose[1])
     joint.marker2 = markers.capture_marker(joint.frame, body2_pose[0], body2_pose[1])
     return joint

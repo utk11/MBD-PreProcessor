@@ -1,0 +1,657 @@
+{
+  "schema_version": 2,
+  "version": "2.0",
+  "step_file": "/home/kash/Documents/MBD-PreProcessor/benchmarks/chrono_assembly.stp",
+  "step_file_relative": "chrono_assembly.stp",
+  "step_fingerprint": "e3066137821bffcee5ff626e6b44448b010d86104804e1c90e9b344858035c35",
+  "unit_scale": 1.0,
+  "bodies": [
+    {
+      "id": 0,
+      "name": "Body_0",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          2.2597388617114386e-15,
+          20.00000000000205,
+          58.10606603642868
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            -4.620499387371358e-15,
+            -1.6480319572740332e-20
+          ],
+          [
+            4.620499387371356e-15,
+            1.0000000000000002,
+            -3.297362383586075e-14
+          ],
+          [
+            1.6480319725094938e-20,
+            3.3417713044227417e-14,
+            1.0000000000000002
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_0_LocalFrame",
+        "origin": [
+          2.2457366353870636e-15,
+          20.000000000000004,
+          58.106066036428686
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 1,
+      "name": "Body_1",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          16.564181952670623,
+          -6.71211081144521,
+          79.41496902938346
+        ],
+        "rotation_matrix": [
+          [
+            0.9992346092781217,
+            -9.239129386398095e-15,
+            0.0391177149230304
+          ],
+          [
+            1.1632088648653485e-14,
+            1.0,
+            -6.116773560023474e-14
+          ],
+          [
+            -0.0391177149230304,
+            6.135406472006588e-14,
+            0.9992346092781216
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_1_LocalFrame",
+        "origin": [
+          18.139097553139173,
+          -6.71211081144785,
+          80.09398538309492
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "Body_2",
+      "visible": false,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          2.2457366353870636e-15,
+          20.000000000000004,
+          58.106066036428686
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_2_LocalFrame",
+        "origin": [
+          2.2457366353870636e-15,
+          20.000000000000004,
+          58.106066036428686
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "Body_3",
+      "visible": true,
+      "contact_enabled": true,
+      "pose": {
+        "origin": [
+          32.50763813913018,
+          -48.71211081143654,
+          -55.44013351846663
+        ],
+        "rotation_matrix": [
+          [
+            0.8341962919483064,
+            -7.091802511642395e-15,
+            0.551467629602768
+          ],
+          [
+            4.2784655888176357e-14,
+            1.0,
+            -5.185979601950339e-14
+          ],
+          [
+            -0.551467629602768,
+            6.6855602306688e-14,
+            0.8341962919483066
+          ]
+        ]
+      },
+      "reference_frame": {
+        "name": "Body_3_LocalFrame",
+        "origin": [
+          2.7132788612521226e-16,
+          21.28788918855215,
+          5.195459605605379
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    }
+  ],
+  "frames": [
+    {
+      "name": "G_Base",
+      "origin": [
+        0.0,
+        20.0,
+        120.0
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": -1,
+      "coordinates": "world"
+    },
+    {
+      "name": "B0_Base",
+      "origin": [
+        0.0,
+        20.0,
+        120.0
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "B0_Shoulder",
+      "origin": [
+        0.0,
+        20.0,
+        120.0
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 0,
+      "coordinates": "world"
+    },
+    {
+      "name": "B1_Shoulder",
+      "origin": [
+        0.0,
+        20.0,
+        120.0
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 1,
+      "coordinates": "world"
+    },
+    {
+      "name": "B1_Elbow",
+      "origin": [
+        62.07,
+        -18.0,
+        -16.55
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 1,
+      "coordinates": "world"
+    },
+    {
+      "name": "B3_Elbow",
+      "origin": [
+        0.0,
+        52.0,
+        49.03
+      ],
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "parent_body_id": 3,
+      "coordinates": "world"
+    }
+  ],
+  "joints": [
+    {
+      "name": "Base_Fixed",
+      "type": "FIXED",
+      "body1_id": -1,
+      "body2_id": 0,
+      "axis": "+Z",
+      "frame_name": "G_Base",
+      "frame_origin": [
+        0.0,
+        20.0,
+        120.0
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "Base_Fixed_Body1",
+        "origin": [
+          0.0,
+          20.0,
+          120.0
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "marker1_source": "G_Base",
+      "marker2": {
+        "name": "Base_Fixed_Body2",
+        "origin": [
+          -2.2457366353870636e-15,
+          -3.552713678800501e-15,
+          61.893933963571314
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "marker2_source": "B0_Base"
+    },
+    {
+      "name": "Shoulder_Revolute",
+      "type": "REVOLUTE",
+      "body1_id": 0,
+      "body2_id": 1,
+      "axis": "+Z",
+      "frame_name": "B0_Shoulder",
+      "frame_origin": [
+        0.0,
+        20.0,
+        120.0
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "Shoulder_Revolute_Body1",
+        "origin": [
+          -2.2457366353870636e-15,
+          -3.552713678800501e-15,
+          61.893933963571314
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "B0_Shoulder",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "Shoulder_Revolute_Body2",
+        "origin": [
+          -18.139097553139173,
+          26.71211081144785,
+          39.90601461690508
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "B1_Shoulder",
+      "marker2_axis": "+Y"
+    },
+    {
+      "name": "Elbow_Revolute",
+      "type": "REVOLUTE",
+      "body1_id": 1,
+      "body2_id": 3,
+      "axis": "+Z",
+      "frame_name": "B1_Elbow",
+      "frame_origin": [
+        62.07,
+        -18.0,
+        -16.55
+      ],
+      "frame_rotation": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "is_motorized": false,
+      "motor_type": null,
+      "motor_value": 0.0,
+      "marker1": {
+        "name": "Elbow_Revolute_Body1",
+        "origin": [
+          43.93090244686083,
+          -11.28788918855215,
+          -96.64398538309491
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker1_source": "B1_Elbow",
+      "marker1_axis": "+Y",
+      "marker2": {
+        "name": "Elbow_Revolute_Body2",
+        "origin": [
+          -2.7132788612521226e-16,
+          30.71211081144785,
+          43.83454039439462
+        ],
+        "rotation_matrix": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "marker2_source": "B3_Elbow",
+      "marker2_axis": "+Y"
+    }
+  ],
+  "forces": [],
+  "torques": []
+}
