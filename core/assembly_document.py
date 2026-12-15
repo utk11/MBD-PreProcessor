@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional
 
 from core.data_structures import Force, Frame, Joint, RigidBody, State, Torque
+from core.force_elements import ForceElement
 
 
 @dataclass
@@ -22,6 +23,7 @@ class ChangeSet:
     deleted_frames: List[str] = field(default_factory=list)
     deleted_forces: List[str] = field(default_factory=list)
     deleted_torques: List[str] = field(default_factory=list)
+    deleted_force_elements: List[str] = field(default_factory=list)
 
 
 class AssemblyDocument:
@@ -40,6 +42,7 @@ class AssemblyDocument:
         self.frame_coordinates: Dict[str, str] = {}
         self.forces: Dict[str, Force] = {}
         self.torques: Dict[str, Torque] = {}
+        self.force_elements: Dict[str, ForceElement] = {}
         self.state: Optional[State] = None
         self.unit_scale = 1.0
         self.source_cad_path: Optional[str] = None
@@ -48,6 +51,7 @@ class AssemblyDocument:
         self.frames_by_body: Dict[int, List[str]] = {}
         self.forces_by_body: Dict[int, List[str]] = {}
         self.torques_by_body: Dict[int, List[str]] = {}
+        self.force_elements_by_body: Dict[int, List[str]] = {}
 
     def begin_generation(self) -> int:
         """A new project. Results stamped with the previous generation are stale."""
@@ -80,6 +84,7 @@ class AssemblyDocument:
         self.frame_coordinates.clear()
         self.forces.clear()
         self.torques.clear()
+        self.force_elements.clear()
         self.state = None
         self.reindex()
 
@@ -90,7 +95,7 @@ class AssemblyDocument:
     def install(self, staged: "AssemblyDocument") -> None:
         """Publish a fully restored document while preserving GUI aliases."""
         self.bodies[:] = staged.bodies
-        for name in ("joints", "frames", "frame_to_body", "frame_coordinates", "forces", "torques"):
+        for name in ("joints", "frames", "frame_to_body", "frame_coordinates", "forces", "torques", "force_elements"):
             target = getattr(self, name)
             target.clear()
             target.update(getattr(staged, name))
@@ -144,8 +149,24 @@ class AssemblyDocument:
         self.frames.pop(name, None)
         self.frame_to_body.pop(name, None)
         self.frame_coordinates.pop(name, None)
+        self.delete_force_elements_using_frame(name)
         self.reindex()
         return existed
+
+    def force_elements_using_frame(self, frame_name: str) -> List[str]:
+        return [
+            el_name
+            for el_name, el in self.force_elements.items()
+            if el.marker1_source == frame_name or el.marker2_source == frame_name
+        ]
+
+    def delete_force_elements_using_frame(self, frame_name: str) -> List[str]:
+        removed = self.force_elements_using_frame(frame_name)
+        for el_name in removed:
+            del self.force_elements[el_name]
+        if removed:
+            self.reindex()
+        return removed
 
     def add_force(self, force: Force) -> None:
         self.forces[force.name] = force
@@ -166,6 +187,17 @@ class AssemblyDocument:
         if name not in self.torques:
             return False
         del self.torques[name]
+        self.reindex()
+        return True
+
+    def add_force_element(self, element: ForceElement) -> None:
+        self.force_elements[element.name] = element
+        self.reindex()
+
+    def delete_force_element(self, name: str) -> bool:
+        if name not in self.force_elements:
+            return False
+        del self.force_elements[name]
         self.reindex()
         return True
 
@@ -199,6 +231,12 @@ class AssemblyDocument:
         ]
         for name in deleted_torques:
             del self.torques[name]
+        deleted_force_elements = [
+            name for name, el in self.force_elements.items()
+            if int(el.body1_id) in wanted or int(el.body2_id) in wanted
+        ]
+        for name in deleted_force_elements:
+            del self.force_elements[name]
         if self.state is not None:
             for body_id in wanted:
                 self.state.remove_body_pose(body_id)
@@ -212,6 +250,7 @@ class AssemblyDocument:
             deleted_frames=deleted_frames,
             deleted_forces=deleted_forces,
             deleted_torques=deleted_torques,
+            deleted_force_elements=deleted_force_elements,
         )
 
     def reindex(self) -> None:
@@ -228,3 +267,7 @@ class AssemblyDocument:
         self.torques_by_body = {}
         for name, torque in self.torques.items():
             self.torques_by_body.setdefault(int(torque.body_id), []).append(name)
+        self.force_elements_by_body = {}
+        for name, el in self.force_elements.items():
+            for body_id in (int(el.body1_id), int(el.body2_id)):
+                self.force_elements_by_body.setdefault(body_id, []).append(name)

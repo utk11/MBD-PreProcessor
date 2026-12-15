@@ -1,6 +1,11 @@
 """Camera mapping, final pointer targets, and responsive constrained dragging."""
 
 from __future__ import annotations
+import os
+
+# Keep the app's QSettings (native format, ~/.config) out of the user's real config.
+import tempfile as _tempfile
+os.environ["XDG_CONFIG_HOME"] = _tempfile.mkdtemp(prefix="mbd-test-config-")
 
 from pathlib import Path
 import sys

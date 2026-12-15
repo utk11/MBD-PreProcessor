@@ -46,7 +46,7 @@ def build_server(socket_name="mbd-preprocessor"):
 
     @server.tool(annotations=edit)
     def solve_assembly() -> dict:
-        """Run the existing JAX assembly solver. Poll the operation ID; no GUI dialog is opened."""
+        """Run the assembly solver. Poll the operation ID; no GUI dialog is opened."""
         return call("solve_assembly")
 
     @server.tool(annotations=edit)
@@ -63,6 +63,29 @@ def build_server(socket_name="mbd-preprocessor"):
     def set_body_visibility(body_id: int, visible: bool) -> dict:
         """Show or hide a body in the current document and viewer."""
         return call("set_body_visibility", body_id=body_id, visible=visible)
+
+    @server.tool(annotations=edit)
+    def dynamics_start(gravity: list[float] | None = None, dt: float = 1e-3, rate: float = 1.0,
+                       frame_ms: int = 16, duration_s: float | None = None,
+                       linear_solver: str = "sparse", damping: float = 0.0) -> dict:
+        """Start real-time forward dynamics from the current poses (bodies start at rest). rate scales sim speed."""
+        return call("dynamics_start", gravity=gravity or [0.0, 0.0, -9.81], dt=dt, rate=rate,
+                    frame_ms=frame_ms, duration_s=duration_s, linear_solver=linear_solver, damping=damping)
+
+    @server.tool(annotations=read)
+    def dynamics_status(include_history: bool = False, max_points: int = 400) -> dict:
+        """Simulation time, energy drift, constraint drift and per-frame timing of the running dynamics."""
+        return call("dynamics_status", include_history=include_history, max_points=max_points)
+
+    @server.tool(annotations=edit)
+    def dynamics_stop() -> dict:
+        """Pause dynamics; bodies stay where they are."""
+        return call("dynamics_stop")
+
+    @server.tool(annotations=edit)
+    def dynamics_reset() -> dict:
+        """Stop dynamics and restore the poses from the last dynamics_start."""
+        return call("dynamics_reset")
 
     @server.tool(annotations=read)
     def get_body_features(body_id: int) -> dict:
@@ -146,6 +169,94 @@ def build_server(socket_name="mbd-preprocessor"):
     def delete_joint(name: str) -> dict:
         """Delete a joint by name."""
         return call("delete_joint", name=name)
+
+    @server.tool(annotations=edit)
+    def create_spring_damper(
+        name: str,
+        body1_id: int,
+        body2_id: int,
+        frame1_name: str,
+        frame2_name: str,
+        stiffness: float,
+        damping: float,
+        free_length: float | None = None,
+        preload: float = 0.0,
+    ) -> dict:
+        """Create a point-to-point translational spring-damper (TSDA) between two bodies."""
+        args = {
+            "name": name,
+            "body1_id": body1_id,
+            "body2_id": body2_id,
+            "frame1_name": frame1_name,
+            "frame2_name": frame2_name,
+            "stiffness": stiffness,
+            "damping": damping,
+            "preload": preload,
+        }
+        if free_length is not None:
+            args["free_length"] = free_length
+        return call("create_spring_damper", **args)
+
+    @server.tool(annotations=edit)
+    def create_torsional_spring(
+        name: str,
+        body1_id: int,
+        body2_id: int,
+        frame_name: str,
+        axis: str = "+Z",
+        stiffness: float = 0.0,
+        damping: float = 0.0,
+        free_angle: float = 0.0,
+        preload: float = 0.0,
+    ) -> dict:
+        """Create a torsional spring-damper (RSDA) about a frame axis between two bodies."""
+        return call(
+            "create_torsional_spring",
+            name=name,
+            body1_id=body1_id,
+            body2_id=body2_id,
+            frame_name=frame_name,
+            axis=axis,
+            stiffness=stiffness,
+            damping=damping,
+            free_angle=free_angle,
+            preload=preload,
+        )
+
+    @server.tool(annotations=edit)
+    def create_bushing(
+        name: str,
+        body1_id: int,
+        body2_id: int,
+        frame_name: str,
+        translational_stiffness: list[float],
+        translational_damping: list[float],
+        rotational_stiffness: list[float],
+        rotational_damping: list[float],
+        preload_force: list[float] | None = None,
+        preload_torque: list[float] | None = None,
+    ) -> dict:
+        """Create a 6-DOF translational and rotational bushing between two bodies at a frame."""
+        args = {
+            "name": name,
+            "body1_id": body1_id,
+            "body2_id": body2_id,
+            "frame_name": frame_name,
+            "translational_stiffness": translational_stiffness,
+            "translational_damping": translational_damping,
+            "rotational_stiffness": rotational_stiffness,
+            "rotational_damping": rotational_damping,
+        }
+        if preload_force is not None:
+            args["preload_force"] = preload_force
+        if preload_torque is not None:
+            args["preload_torque"] = preload_torque
+        return call("create_bushing", **args)
+
+    @server.tool(annotations=edit)
+    def delete_force_element(name: str) -> dict:
+        """Delete a force element (spring-damper, torsional spring, or bushing) by name."""
+        return call("delete_force_element", name=name)
 
     @server.tool(annotations=edit)
     def set_camera(preset: str, fit_all: bool = True) -> dict:

@@ -32,6 +32,12 @@ from core.data_structures import (
     State,
 )
 from core.assembly_document import AssemblyDocument
+from core.force_elements import (
+    Bushing,
+    SpringDamper,
+    TorsionalSpringDamper,
+    capture_element_markers,
+)
 from core.kinematics import capture_joint_markers
 
 
@@ -157,6 +163,12 @@ def validate_against_bodies(loaded: LoadedProject, body_ids: List[int]) -> None:
             raise ProjectValidationError(
                 f"Load '{entry.get('name', '?')}' references missing body {entry.get('body_id')}."
             )
+    for el in loaded.data.get("force_elements", []):
+        for key in ("body1_id", "body2_id"):
+            if int(el[key]) not in known:
+                raise ProjectValidationError(
+                    f"Force element '{el.get('name', '?')}' references missing body {el[key]}."
+                )
     for frame in loaded.data.get("frames", []):
         parent = frame.get("parent_body_id")
         if parent is not None and int(parent) not in known:
@@ -241,6 +253,8 @@ def build_payload(document, project_path: str, step_file: str) -> dict:
             "visible": bool(body.visible),
             "contact_enabled": bool(body.contact_enabled),
         }
+        if getattr(body, "density", None) is not None:
+            entry["density"] = float(body.density)
         if document.state is not None:
             pose = document.state.get_body_pose(body.id)
             if pose is not None:
@@ -302,6 +316,7 @@ def build_payload(document, project_path: str, step_file: str) -> dict:
         "joints": joints,
         "forces": [_force_record(force) for force in document.forces.values()],
         "torques": [_torque_record(torque) for torque in document.torques.values()],
+        "force_elements": [_force_element_record(el) for el in getattr(document, "force_elements", {}).values()],
     }
 
 
@@ -325,6 +340,8 @@ def apply_project(document, loaded: LoadedProject) -> List[str]:
                 continue
             body.visible = bool(entry.get("visible", True))
             body.contact_enabled = bool(entry.get("contact_enabled", True))
+            density = entry.get("density")
+            body.density = None if density is None else float(density)
             reference = entry.get("reference_frame")
             if reference is not None and body.local_frame is not None:
                 body.local_frame.origin = np.array(reference["origin"], dtype=float)
@@ -358,6 +375,7 @@ def apply_project(document, loaded: LoadedProject) -> List[str]:
     document.joints.clear()
     document.forces.clear()
     document.torques.clear()
+    document.force_elements.clear()
     for entry in data.get("joints", []):
         frame = Frame(
             name=entry.get("frame_name", entry["name"]),
@@ -408,6 +426,22 @@ def apply_project(document, loaded: LoadedProject) -> List[str]:
             magnitude=float(entry["magnitude"]),
             axis=np.array(entry["axis"], dtype=float),
         )
+    for entry in data.get("force_elements", []):
+        el = _force_element_from_record(entry)
+        marker1 = entry.get("marker1")
+        marker2 = entry.get("marker2")
+        if marker1 is not None and marker2 is not None:
+            el.marker1 = _frame_from_record(marker1, f"{el.name}_Body1")
+            el.marker2 = _frame_from_record(marker2, f"{el.name}_Body2")
+            el.marker1_source = entry.get("marker1_source")
+            el.marker2_source = entry.get("marker2_source")
+        elif document.state is not None:
+            capture_element_markers(
+                el,
+                _endpoint_pose(document, el.body1_id),
+                _endpoint_pose(document, el.body2_id),
+            )
+        document.force_elements[el.name] = el
     document.note_topology()
     document.note_markers()
     document.note_external_pose()
@@ -439,7 +473,7 @@ def _schema_of(data: dict) -> int:
 
 
 def _validate_collections(data: dict, schema: int) -> None:
-    for collection in ("joints", "frames", "bodies", "forces", "torques"):
+    for collection in ("joints", "frames", "bodies", "forces", "torques", "force_elements"):
         entries = data.get(collection, [])
         if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
             raise ProjectValidationError(f"{collection} must be a list of records.")
@@ -503,10 +537,20 @@ def _validate_collections(data: dict, schema: int) -> None:
                 _require_pose(entry["pose"], f"body {entry['id']} pose")
             if "reference_frame" in entry and entry["reference_frame"] is not None:
                 _require_pose(entry["reference_frame"], f"body {entry['id']} reference frame")
+            if "density" in entry and entry["density"] is not None:
+                try:
+                    dval = float(entry["density"])
+                except (ValueError, TypeError) as exc:
+                    raise ProjectValidationError(f"Body {entry['id']} density must be numeric.") from exc
+                if not np.isfinite(dval) or dval <= 0.0:
+                    raise ProjectValidationError(f"Body {entry['id']} density must be positive and finite.")
         for entry in data.get("forces", []):
             _require_load(entry, "force")
         for entry in data.get("torques", []):
             _require_load(entry, "torque", axis_key="axis")
+        fe_names = set()
+        for entry in data.get("force_elements", []):
+            _require_force_element(entry, fe_names)
 
 
 def _require_load(entry: dict, kind: str, axis_key: str = "direction") -> None:
@@ -582,3 +626,121 @@ def _torque_record(torque: Torque) -> dict:
         "axis": _vec(torque.axis),
         "frame": _frame_record(torque.frame),
     }
+
+
+def _require_force_element(entry: dict, seen_names: set) -> None:
+    name = entry.get("name")
+    if not name or name in seen_names:
+        raise ProjectValidationError(f"Force element name {name!r} is missing or duplicated.")
+    seen_names.add(name)
+    if "type" not in entry or "body1_id" not in entry or "body2_id" not in entry:
+        raise ProjectValidationError(f"Force element '{name}' is missing type or body ids.")
+    etype = str(entry["type"]).lower()
+    if etype not in ("tsda", "rsda", "bushing"):
+        raise ProjectValidationError(f"Force element '{name}' has unknown type {entry['type']!r}.")
+    _validate_optional_frame(entry.get("marker1"), f"force element '{name}' marker1")
+    _validate_optional_frame(entry.get("marker2"), f"force element '{name}' marker2")
+    if (entry.get("marker1") is None) != (entry.get("marker2") is None):
+        raise ProjectValidationError(f"Force element '{name}' must record both marker frames or neither.")
+    if etype == "tsda":
+        if "frame1" not in entry or "frame2" not in entry:
+            raise ProjectValidationError(f"SpringDamper '{name}' requires frame1 and frame2.")
+        _require_pose(entry["frame1"], f"force element '{name}' frame1")
+        _require_pose(entry["frame2"], f"force element '{name}' frame2")
+    else:
+        if "frame" not in entry:
+            raise ProjectValidationError(f"Force element '{name}' requires frame.")
+        _require_pose(entry["frame"], f"force element '{name}' frame")
+
+
+def _force_element_record(el) -> dict:
+    rec = {
+        "name": el.name,
+        "type": el.element_type,
+        "body1_id": int(el.body1_id),
+        "body2_id": int(el.body2_id),
+    }
+    if isinstance(el, SpringDamper):
+        rec.update({
+            "frame1": _frame_record(el.frame1),
+            "frame2": _frame_record(el.frame2),
+            "stiffness": float(el.stiffness),
+            "damping": float(el.damping),
+            "free_length": float(el.free_length),
+            "preload": float(el.preload),
+        })
+    elif isinstance(el, TorsionalSpringDamper):
+        rec.update({
+            "frame": _frame_record(el.frame),
+            "axis": str(el.axis),
+            "stiffness": float(el.stiffness),
+            "damping": float(el.damping),
+            "free_angle": float(el.free_angle),
+            "preload": float(el.preload),
+        })
+    elif isinstance(el, Bushing):
+        rec.update({
+            "frame": _frame_record(el.frame),
+            "translational_stiffness": _vec(el.translational_stiffness),
+            "translational_damping": _vec(el.translational_damping),
+            "rotational_stiffness": _vec(el.rotational_stiffness),
+            "rotational_damping": _vec(el.rotational_damping),
+            "preload_force": _vec(el.preload_force),
+            "preload_torque": _vec(el.preload_torque),
+        })
+    else:
+        raise TypeError(f"Unsupported force element type: {type(el).__name__}")
+    if el.marker1 is not None:
+        rec["marker1"] = _frame_record(el.marker1)
+    if el.marker2 is not None:
+        rec["marker2"] = _frame_record(el.marker2)
+    if el.marker1_source is not None:
+        rec["marker1_source"] = str(el.marker1_source)
+    if el.marker2_source is not None:
+        rec["marker2_source"] = str(el.marker2_source)
+    return rec
+
+
+def _force_element_from_record(entry: dict):
+    etype = str(entry["type"]).lower()
+    name = entry["name"]
+    b1 = int(entry["body1_id"])
+    b2 = int(entry["body2_id"])
+    if etype == "tsda":
+        return SpringDamper(
+            name=name,
+            body1_id=b1,
+            body2_id=b2,
+            frame1=_frame_from_record(entry["frame1"], f"{name}_frame1"),
+            frame2=_frame_from_record(entry["frame2"], f"{name}_frame2"),
+            stiffness=float(entry["stiffness"]),
+            damping=float(entry.get("damping", 0.0)),
+            free_length=entry.get("free_length"),
+            preload=float(entry.get("preload", 0.0)),
+        )
+    if etype == "rsda":
+        return TorsionalSpringDamper(
+            name=name,
+            body1_id=b1,
+            body2_id=b2,
+            frame=_frame_from_record(entry["frame"], f"{name}_frame"),
+            axis=str(entry.get("axis", "+Z")),
+            stiffness=float(entry["stiffness"]),
+            damping=float(entry.get("damping", 0.0)),
+            free_angle=float(entry.get("free_angle", 0.0)),
+            preload=float(entry.get("preload", 0.0)),
+        )
+    if etype == "bushing":
+        return Bushing(
+            name=name,
+            body1_id=b1,
+            body2_id=b2,
+            frame=_frame_from_record(entry["frame"], f"{name}_frame"),
+            translational_stiffness=entry["translational_stiffness"],
+            translational_damping=entry.get("translational_damping", [0.0, 0.0, 0.0]),
+            rotational_stiffness=entry["rotational_stiffness"],
+            rotational_damping=entry.get("rotational_damping", [0.0, 0.0, 0.0]),
+            preload_force=entry.get("preload_force"),
+            preload_torque=entry.get("preload_torque"),
+        )
+    raise ProjectValidationError(f"Unknown force element type {entry['type']!r}.")

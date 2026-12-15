@@ -4,11 +4,15 @@ Increment 19: Manual Frame Translation
 Increment 27: Vertex Selection
 """
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QLabel, QGroupBox, 
-                                QFormLayout, QFrame, QCheckBox, QTextEdit, QComboBox, QPushButton, QDoubleSpinBox)
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QLabel, QGroupBox, QScrollArea, QSizePolicy,
+    QFormLayout, QFrame, QCheckBox, QTextEdit, QComboBox, QPushButton, QDoubleSpinBox,
+)
 from PySide6.QtCore import Qt, Signal
 from typing import Optional, Tuple
+import math
 from core.data_structures import RigidBody, Frame, Joint, JointType, Force
+from core.force_elements import Bushing, ForceElement, SpringDamper, TorsionalSpringDamper
 from core.geometry_utils import VertexProperties
 import numpy as np
 
@@ -60,9 +64,25 @@ class PropertyPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        
-        # Create main layout
-        layout = QVBoxLayout(self)
+        self._editing_enabled = True
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        self.setMinimumWidth(180)
+
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+
+        self._scroll_area = QScrollArea(self)
+        self._scroll_area.setWidgetResizable(True)
+        self._scroll_area.setFrameShape(QFrame.NoFrame)
+        self._scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._scroll_area.setMinimumWidth(0)
+        outer_layout.addWidget(self._scroll_area)
+
+        content_widget = QWidget()
+        self._scroll_area.setWidget(content_widget)
+
+        # Create main layout inside scroll area
+        layout = QVBoxLayout(content_widget)
         layout.setContentsMargins(5, 5, 5, 5)
         
         # Create title label
@@ -360,6 +380,32 @@ class PropertyPanel(QWidget):
         self.torque_group.setLayout(torque_layout)
         self.torque_group.setVisible(False)
         layout.addWidget(self.torque_group)
+
+        # Create group box for compliant force element properties
+        self.force_element_group = QGroupBox("Force Element Information")
+        fe_layout = QFormLayout()
+
+        self.fe_name_label = QLabel("—")
+        self.fe_type_label = QLabel("—")
+        self.fe_body1_label = QLabel("—")
+        self.fe_body2_label = QLabel("—")
+        self.fe_frames_label = QLabel("—")
+        self.fe_frames_label.setWordWrap(True)
+        self.fe_params_text = QTextEdit()
+        self.fe_params_text.setReadOnly(True)
+        self.fe_params_text.setMaximumHeight(130)
+        self.fe_params_text.setStyleSheet("font-family: monospace; font-size: 9pt;")
+
+        fe_layout.addRow("Name:", self.fe_name_label)
+        fe_layout.addRow("Type:", self.fe_type_label)
+        fe_layout.addRow("Body 1:", self.fe_body1_label)
+        fe_layout.addRow("Body 2:", self.fe_body2_label)
+        fe_layout.addRow("Frames:", self.fe_frames_label)
+        fe_layout.addRow("Parameters:", self.fe_params_text)
+
+        self.force_element_group.setLayout(fe_layout)
+        self.force_element_group.setVisible(False)
+        layout.addWidget(self.force_element_group)
         
         # Create visualization options group
         self.viz_group = QGroupBox("Visualization Options")
@@ -417,8 +463,38 @@ class PropertyPanel(QWidget):
         self.selection_mode_changed.emit(mode)
         print(f"Selection mode changed to: {mode}")
     
+    def set_editing_enabled(self, enabled: bool) -> None:
+        """Disable/enable frame creation and editing controls during simulation playback."""
+        self._editing_enabled = bool(enabled)
+        for spin in (
+            self.frame_x_spin, self.frame_y_spin, self.frame_z_spin,
+            self.frame_rx_spin, self.frame_ry_spin, self.frame_rz_spin,
+        ):
+            spin.setEnabled(self._editing_enabled)
+        if not self._editing_enabled:
+            self.face_frame_button.setEnabled(False)
+            self.edge_frame_button.setEnabled(False)
+            self.vertex_frame_button.setEnabled(False)
+        else:
+            mode = self.get_selection_mode()
+            self.face_frame_button.setEnabled(mode == "Face" and self.face_index_label.text() != "—")
+            self.edge_frame_button.setEnabled(mode == "Edge" and self.edge_index_label.text() != "—")
+            self.vertex_frame_button.setEnabled(mode == "Vertex" and self.vertex_index_label.text() != "—")
+
+    def _hide_detail_groups(self) -> None:
+        for grp in (
+            self.body_group, self.face_group, self.edge_group, self.vertex_group,
+            self.frame_group, self.joint_group, self.force_group, self.torque_group,
+            self.force_element_group,
+        ):
+            grp.setVisible(False)
+
     def _update_group_visibility(self, mode: str):
         """Update visibility of property groups based on selection mode"""
+        self.joint_group.setVisible(False)
+        self.force_group.setVisible(False)
+        self.torque_group.setVisible(False)
+        self.force_element_group.setVisible(False)
         if mode == "Body":
             self.body_group.setVisible(True)
             self.face_group.setVisible(False)
@@ -432,7 +508,7 @@ class PropertyPanel(QWidget):
             self.edge_group.setVisible(False)
             self.vertex_group.setVisible(False)
             # Enabled once a face is selected
-            self.face_frame_button.setEnabled(self.face_index_label.text() != "—")
+            self.face_frame_button.setEnabled(self._editing_enabled and self.face_index_label.text() != "—")
             self.edge_frame_button.setEnabled(False)
         elif mode == "Edge":
             self.body_group.setVisible(False)
@@ -440,7 +516,7 @@ class PropertyPanel(QWidget):
             self.edge_group.setVisible(True)
             self.vertex_group.setVisible(False)
             self.face_frame_button.setEnabled(False)
-            self.edge_frame_button.setEnabled(self.edge_index_label.text() != "—")
+            self.edge_frame_button.setEnabled(self._editing_enabled and self.edge_index_label.text() != "—")
         elif mode == "Vertex":
             self.body_group.setVisible(False)
             self.face_group.setVisible(False)
@@ -448,7 +524,7 @@ class PropertyPanel(QWidget):
             self.vertex_group.setVisible(True)
             self.face_frame_button.setEnabled(False)
             self.edge_frame_button.setEnabled(False)
-            self.vertex_frame_button.setEnabled(self.vertex_index_label.text() != "—")
+            self.vertex_frame_button.setEnabled(self._editing_enabled and self.vertex_index_label.text() != "—")
     
     def show_body_properties(self, body: RigidBody):
         """
@@ -574,10 +650,7 @@ class PropertyPanel(QWidget):
             self.joint_motor_value_label.setText("—")
         
         # Hide other groups
-        self.body_group.setVisible(False)
-        self.face_group.setVisible(False)
-        self.edge_group.setVisible(False)
-        self.frame_group.setVisible(False)
+        self._hide_detail_groups()
         self.joint_group.setVisible(True)
         
         print(f"Property panel updated for joint: {joint.name}")
@@ -601,13 +674,8 @@ class PropertyPanel(QWidget):
         self.force_direction_label.setText(dir_str)
         
         # Hide other groups
-        self.body_group.setVisible(False)
-        self.face_group.setVisible(False)
-        self.edge_group.setVisible(False)
-        self.frame_group.setVisible(False)
-        self.joint_group.setVisible(False)
+        self._hide_detail_groups()
         self.force_group.setVisible(True)
-        self.torque_group.setVisible(False)
         
         print(f"Property panel updated for force: {force.name}")
     
@@ -630,15 +698,66 @@ class PropertyPanel(QWidget):
         self.torque_axis_label.setText(axis_str)
         
         # Hide other groups
-        self.body_group.setVisible(False)
-        self.face_group.setVisible(False)
-        self.edge_group.setVisible(False)
-        self.frame_group.setVisible(False)
-        self.joint_group.setVisible(False)
-        self.force_group.setVisible(False)
+        self._hide_detail_groups()
         self.torque_group.setVisible(True)
         
         print(f"Property panel updated for torque: {torque.name}")
+
+    def show_force_element_properties(self, element: ForceElement):
+        """Display properties of a SpringDamper, TorsionalSpringDamper, or Bushing."""
+        self.force_element_group.setTitle("Force Element Information")
+        self.fe_name_label.setText(element.name)
+        b1_txt = "Ground (-1)" if int(element.body1_id) == -1 else str(element.body1_id)
+        b2_txt = "Ground (-1)" if int(element.body2_id) == -1 else str(element.body2_id)
+        self.fe_body1_label.setText(b1_txt)
+        self.fe_body2_label.setText(b2_txt)
+
+        if isinstance(element, SpringDamper):
+            self.fe_type_label.setText("Spring-Damper (TSDA)")
+            f1 = element.marker1_source or element.frame1.name
+            f2 = element.marker2_source or element.frame2.name
+            self.fe_frames_label.setText(f"{f1} ↔ {f2}")
+            lines = [
+                f"Stiffness:   {element.stiffness:.4g} N/m",
+                f"Damping:     {element.damping:.4g} N·s/m",
+                f"Free length: {element.free_length:.6g} m",
+                f"Preload:     {element.preload:.4g} N",
+            ]
+        elif isinstance(element, TorsionalSpringDamper):
+            self.fe_type_label.setText("Torsional Spring (RSDA)")
+            fname = element.marker1_source or element.frame.name
+            self.fe_frames_label.setText(f"{fname} (axis {element.axis})")
+            deg = math.degrees(element.free_angle)
+            lines = [
+                f"Axis:        {element.axis}",
+                f"Stiffness:   {element.stiffness:.4g} N·m/rad",
+                f"Damping:     {element.damping:.4g} N·m·s/rad",
+                f"Free angle:  {deg:.4g}° ({element.free_angle:.4g} rad)",
+                f"Preload:     {element.preload:.4g} N·m",
+            ]
+        elif isinstance(element, Bushing):
+            self.fe_type_label.setText("Bushing (6-DOF)")
+            fname = element.marker1_source or element.frame.name
+            self.fe_frames_label.setText(fname)
+            kt = element.translational_stiffness
+            ct = element.translational_damping
+            kr = element.rotational_stiffness
+            cr = element.rotational_damping
+            lines = [
+                f"Kt (N/m):       [{kt[0]:.4g}, {kt[1]:.4g}, {kt[2]:.4g}]",
+                f"Ct (N·s/m):     [{ct[0]:.4g}, {ct[1]:.4g}, {ct[2]:.4g}]",
+                f"Kr (N·m/rad):   [{kr[0]:.4g}, {kr[1]:.4g}, {kr[2]:.4g}]",
+                f"Cr (N·m·s/rad): [{cr[0]:.4g}, {cr[1]:.4g}, {cr[2]:.4g}]",
+            ]
+        else:
+            self.fe_type_label.setText(str(getattr(element, "element_type", "Element")))
+            self.fe_frames_label.setText("—")
+            lines = [repr(element)]
+
+        self.fe_params_text.setPlainText("\n".join(lines))
+        self._hide_detail_groups()
+        self.force_element_group.setVisible(True)
+        print(f"Property panel updated for force element: {element.name}")
 
     def show_no_selection(self):
         """Display message when nothing is selected"""
@@ -699,8 +818,10 @@ class PropertyPanel(QWidget):
         self.frame_y_axis_label.setText("—")
         self.frame_z_axis_label.setText("—")
         self.frame_group.setVisible(False)
+        self.joint_group.setVisible(False)
         self.force_group.setVisible(False)
         self.torque_group.setVisible(False)
+        self.force_element_group.setVisible(False)
         
     def clear(self):
         """Clear all displayed properties"""
@@ -755,7 +876,7 @@ class PropertyPanel(QWidget):
         normal = face_properties.normal
         normal_text = f"[{normal[0]:.6f}, {normal[1]:.6f}, {normal[2]:.6f}]"
         self.face_normal_label.setText(normal_text)
-        self.face_frame_button.setEnabled(True)
+        self.face_frame_button.setEnabled(self._editing_enabled)
         
         print(f"Property panel updated for face: {face_properties}")
     
@@ -790,7 +911,7 @@ class PropertyPanel(QWidget):
         direction = edge_properties.direction
         direction_text = f"[{direction[0]:.6f}, {direction[1]:.6f}, {direction[2]:.6f}]"
         self.edge_direction_label.setText(direction_text)
-        self.edge_frame_button.setEnabled(True)
+        self.edge_frame_button.setEnabled(self._editing_enabled)
         
         print(f"Property panel updated for edge: {edge_properties}")
     
@@ -811,7 +932,7 @@ class PropertyPanel(QWidget):
         self.vertex_x_label.setText(f"{coords[0]:.6f} m")
         self.vertex_y_label.setText(f"{coords[1]:.6f} m")
         self.vertex_z_label.setText(f"{coords[2]:.6f} m")
-        self.vertex_frame_button.setEnabled(True)
+        self.vertex_frame_button.setEnabled(self._editing_enabled)
         
         print(f"Property panel updated for vertex: {vertex_properties}")
 

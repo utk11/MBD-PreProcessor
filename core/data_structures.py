@@ -393,6 +393,7 @@ class RigidBody:
         self.volume = 0.0  # Volume in m³
         self.center_of_mass = None  # Center of mass [x, y, z] in meters
         self.inertia_tensor = None  # Inertia tensor 3×3 matrix in kg·m² (normalized about COM)
+        self.density: Optional[float] = None  # Density in kg/m³ (None -> default 7850.0)
         
         # Local coordinate frame (initialized after COM calculation)
         self.local_frame: Optional[Frame] = None  # Frame at COM with identity rotation

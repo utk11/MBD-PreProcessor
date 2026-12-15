@@ -18,6 +18,8 @@ from core.geometry_utils import GeometryUtils
 from core.joint_factory import make_joint
 from core.project_store import read_project, resolve_step_file, save_project
 from core.transforms import body_world_pose
+from gui.dynamics_player import DynamicsPlayer
+from gui import force_element_actions as fe_actions
 
 
 def json_safe(value):
@@ -51,8 +53,14 @@ class ApplicationControlBridge(QObject):
         window.controller.trace_enabled = True
         window.controller.scheduler.report_processed.connect(self._solve_finished)
         window.load_finished.connect(self._load_finished)
+        player = getattr(window, "dynamics_player", None)
+        if player is None:
+            player = DynamicsPlayer(window)
+            window.dynamics_player = player
+        self.dynamics = player
 
     def close(self):
+        self.dynamics.stop()
         self.server.close()
         for socket in list(self.connections):
             socket.abort()
@@ -90,12 +98,18 @@ class ApplicationControlBridge(QObject):
         queue = w.controller.scheduler.queue
         if w._load_workers or queue.active is not None or queue.pending is not None or w._dragging_body_ref is not None:
             raise ValueError("Application is busy. Check get_state/get_operation before retrying.")
+        if self.dynamics.running:
+            raise ValueError("Dynamics is running. Call dynamics_stop first.")
 
     def _body(self, body_id):
         body = self.window.document.body_by_id(int(body_id))
         if body is None:
             raise ValueError(f"Body {body_id} does not exist.")
         return body
+
+    @staticmethod
+    def _serialize_force_element(el) -> dict:
+        return fe_actions.serialize_force_element(el)
 
     def _operation(self, kind, identity):
         # Bounded history; completed operations can be evicted, active ones cannot.
@@ -223,6 +237,10 @@ class ApplicationControlBridge(QObject):
                     "coordinates": w.document.frame_coordinates.get(name, "world"),
                     "origin": f.origin, "rotation_matrix": f.rotation_matrix} for name, f in w.document.frames.items()],
                 "forces": list(w.document.forces), "torques": list(w.document.torques),
+                "force_elements": [
+                    self._serialize_force_element(el)
+                    for el in getattr(w.document, "force_elements", {}).values()
+                ],
             })
         if command == "get_operation":
             operation = self.operations[arguments["operation_id"]]
@@ -306,7 +324,31 @@ class ApplicationControlBridge(QObject):
                 Path(path).unlink(missing_ok=True)
                 raise RuntimeError("Viewer capture failed.")
             return {"path": path}
+        if command == "dynamics_status":
+            return json_safe(self.dynamics.summary(
+                include_history=bool(arguments.get("include_history", False)),
+                max_points=int(arguments.get("max_points", 400))))
+        if command == "dynamics_stop":
+            self.dynamics.stop()
+            return json_safe(self.dynamics.summary())
+        if command == "dynamics_reset":
+            self.dynamics.stop()
+            return {"reset_body_ids": self.dynamics.reset()}
         self._idle()
+        if command == "dynamics_start":
+            gravity = arguments.get("gravity", [0.0, 0.0, -9.81])
+            duration = arguments.get("duration_s")
+            return json_safe(self.dynamics.start(
+                gravity=gravity,
+                dt=float(arguments.get("dt", 1e-3)),
+                rate=float(arguments.get("rate", 1.0)),
+                frame_ms=int(arguments.get("frame_ms", 16)),
+                duration_s=None if duration is None else float(duration),
+                linear_solver=str(arguments.get("linear_solver", "sparse")),
+                damping=float(arguments.get("damping", 0.0)),
+                include_loads=bool(arguments.get("include_loads", True)),
+                implicit_theta=float(arguments.get("implicit_theta", 0.5)),
+            ))
         if command in ("load_step", "load_project"):
             path = Path(arguments["path"]).expanduser().resolve(strict=True)
             project = read_project(str(path)) if command == "load_project" else None
@@ -474,6 +516,53 @@ class ApplicationControlBridge(QObject):
                 raise ValueError(f"Joint '{name}' does not exist.")
             w.on_joint_deleted(name)
             return {"deleted": name}
+        if command == "create_spring_damper":
+            fl = arguments.get("free_length")
+            el = fe_actions.create_spring_damper(
+                w,
+                name=str(arguments["name"]),
+                body1_id=int(arguments["body1_id"]),
+                body2_id=int(arguments["body2_id"]),
+                frame1_name=str(arguments["frame1_name"]),
+                frame2_name=str(arguments["frame2_name"]),
+                stiffness=float(arguments["stiffness"]),
+                damping=float(arguments["damping"]),
+                free_length=None if fl is None else float(fl),
+                preload=float(arguments.get("preload", 0.0)),
+            )
+            return json_safe(fe_actions.serialize_force_element(el))
+        if command == "create_torsional_spring":
+            el = fe_actions.create_torsional_spring(
+                w,
+                name=str(arguments["name"]),
+                body1_id=int(arguments["body1_id"]),
+                body2_id=int(arguments["body2_id"]),
+                frame_name=str(arguments["frame_name"]),
+                axis=str(arguments.get("axis", "+Z")),
+                stiffness=float(arguments["stiffness"]),
+                damping=float(arguments["damping"]),
+                free_angle=float(arguments.get("free_angle", 0.0)),
+                preload=float(arguments.get("preload", 0.0)),
+            )
+            return json_safe(fe_actions.serialize_force_element(el))
+        if command == "create_bushing":
+            el = fe_actions.create_bushing(
+                w,
+                name=str(arguments["name"]),
+                body1_id=int(arguments["body1_id"]),
+                body2_id=int(arguments["body2_id"]),
+                frame_name=str(arguments["frame_name"]),
+                translational_stiffness=arguments["translational_stiffness"],
+                translational_damping=arguments["translational_damping"],
+                rotational_stiffness=arguments["rotational_stiffness"],
+                rotational_damping=arguments["rotational_damping"],
+                preload_force=arguments.get("preload_force"),
+                preload_torque=arguments.get("preload_torque"),
+            )
+            return json_safe(fe_actions.serialize_force_element(el))
+        if command == "delete_force_element":
+            deleted = fe_actions.delete_force_element(w, str(arguments["name"]))
+            return {"deleted": deleted}
         if command == "set_camera":
             views = {name: getattr(w, f"set_view_{name}") for name in (
                 "top", "bottom", "front", "back", "left", "right", "isometric",
