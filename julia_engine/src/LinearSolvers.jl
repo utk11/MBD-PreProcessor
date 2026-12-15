@@ -3,6 +3,10 @@ module LinearSolvers
 using LinearAlgebra
 using SparseArrays
 
+const CHOLMOD = SparseArrays.CHOLMOD
+const LSS = SparseArrays.LibSuiteSparse
+const BlasInt = LinearAlgebra.BlasInt
+
 export LinearStep, SparseNormalCache, make_sparse_normal_cache, update_normal_equations!
 export solve_dense_damped!, solve_sparse_damped!
 
@@ -17,10 +21,19 @@ struct LinearStep
     failure_reason::String
 end
 
+@inline function _all_finite(v::AbstractVector{Float64})::Bool
+    @inbounds for i in eachindex(v)
+        if !isfinite(v[i])
+            return false
+        end
+    end
+    return true
+end
+
 """
 Solve the Marquardt-damped normal equations:
     (J' * J + lam * diag(max(diag(J'*J), 1e-6))) * delta = -J' * r
-in place using preallocated dense scratch buffers (H, g, sys, delta).
+in place using preallocated dense scratch buffers (H, g, sys, delta, ipiv).
 """
 function solve_dense_damped!(
     J::AbstractMatrix{Float64},
@@ -30,6 +43,7 @@ function solve_dense_damped!(
     g::AbstractVector{Float64},
     delta::AbstractVector{Float64},
     sys::AbstractMatrix{Float64},
+    ipiv::Union{Nothing,AbstractVector{BlasInt}}=nothing,
 )::LinearStep
     ncols = size(J, 2)
     if ncols == 0
@@ -59,7 +73,7 @@ function solve_dense_damped!(
         F = cholesky!(Symmetric(sys); check=false)
         if issuccess(F)
             ldiv!(F, delta)
-            solved = all(isfinite, delta)
+            solved = _all_finite(delta)
         end
     end
 
@@ -71,10 +85,18 @@ function solve_dense_damped!(
         end
         copyto!(delta, g)
         fact_name = "lu"
-        F = lu!(sys; check=false)
-        if issuccess(F)
-            ldiv!(F, delta)
-            solved = all(isfinite, delta)
+        if ipiv !== nothing
+            _, _, info = LAPACK.getrf!(sys, ipiv)
+            if info == 0
+                LAPACK.getrs!('N', sys, ipiv, delta)
+                solved = _all_finite(delta)
+            end
+        else
+            F = lu!(sys; check=false)
+            if issuccess(F)
+                ldiv!(F, delta)
+                solved = _all_finite(delta)
+            end
         end
     end
 
@@ -90,7 +112,7 @@ function solve_dense_damped!(
             tol = max(size(sys)...) * eps(Float64) * (isempty(F.S) ? 1.0 : F.S[1])
             sinv = [s > tol ? inv(s) : 0.0 for s in F.S]
             delta .= F.V * (sinv .* (F.U' * g))
-            solved = all(isfinite, delta)
+            solved = _all_finite(delta)
         catch
             solved = false
         end
@@ -116,7 +138,8 @@ sparse normal equations:
 for a fixed CSC sparsity pattern of `J`.
 
 Per iteration, only the numeric values of `Au = triu(J'J) + D`, `g = -J'r`,
-and the numeric refactorization (`cholesky!` / `lu!`) are recomputed in place.
+the permuted CHOLMOD numeric values, and the in-place numeric refactorization
+and triangular solve are recomputed without heap allocations.
 """
 mutable struct SparseNormalCache
     nrows::Int
@@ -132,9 +155,19 @@ mutable struct SparseNormalCache
     # Reusable numeric scratch buffers
     col_acc::Vector{Float64}
     g::Vector{Float64}
-    # Persistent CHOLMOD upper-triangular matrix and symbolic/numeric factor
-    chol_sparse::SparseArrays.CHOLMOD.Sparse{Float64,Int}
-    chol_factor::SparseArrays.CHOLMOD.Factor{Float64,Int}
+    # AMD fill-reducing permutation and direct map from Au.nzval -> permuted chol_sparse.x
+    perm::Vector{Int}
+    perm_from_Au::Vector{Int}
+    # Persistent pre-permuted CHOLMOD matrix, numeric factor, and solve2 workspace
+    chol_sparse::CHOLMOD.Sparse{Float64,Int}
+    chol_factor::CHOLMOD.Factor{Float64,Int}
+    chol_is_super::Bool
+    chol_beta::Vector{Float64}
+    chol_B::CHOLMOD.Dense{Float64}
+    chol_X::CHOLMOD.Dense{Float64}
+    chol_Xh::Base.RefValue{Ptr{CHOLMOD.cholmod_dense_struct}}
+    chol_Yh::Base.RefValue{Ptr{CHOLMOD.cholmod_dense_struct}}
+    chol_Eh::Base.RefValue{Ptr{CHOLMOD.cholmod_dense_struct}}
     # Lazy UMFPACK LU fallback cache (built only if CHOLMOD fails)
     umf_A::Union{Nothing,SparseMatrixCSC{Float64,Int}}
     umf_from_Au::Vector{Int}
@@ -146,17 +179,180 @@ mutable struct SparseNormalCache
     umf_refactors::Int
 end
 
-"""Copy `Au.nzval` into the persistent `CHOLMOD.Sparse` numeric buffer in place."""
+"""Copy `Au.nzval` into the pre-permuted `CHOLMOD.Sparse` numeric buffer in place."""
 @inline function _sync_cholmod_values!(
-    S::SparseArrays.CHOLMOD.Sparse{Float64,Int},
+    S::CHOLMOD.Sparse{Float64,Int},
     nzval::Vector{Float64},
+    perm_from_Au::Vector{Int},
 )
-    n = length(nzval)
+    n = length(perm_from_Au)
     n == 0 && return
-    GC.@preserve S nzval begin
+    GC.@preserve S nzval perm_from_Au begin
         cs = unsafe_load(pointer(S))
-        unsafe_copyto!(Ptr{Float64}(cs.x), pointer(nzval), n)
+        px = Ptr{Float64}(cs.x)
+        @inbounds for k in 1:n
+            unsafe_store!(px, nzval[perm_from_Au[k]], k)
+        end
     end
+end
+
+"""
+Build the permuted triangular CSC matrix `Ap` with `Ap[i, j] = A[perm[i], perm[j]]`
+(upper triangle if `upper == true`, lower triangle if `upper == false`), initialized
+to the identity matrix (1.0 on diagonal, 0.0 off-diagonal), along with the 1-to-1
+index map `perm_from_Au` such that `Ap.nzval[k] == Au.nzval[perm_from_Au[k]]`.
+"""
+function _build_permuted_triangle(
+    Au::SparseMatrixCSC{Float64,Int},
+    inv_perm::Vector{Int},
+    upper::Bool,
+)
+    n = size(Au, 2)
+    A_cp = Au.colptr
+    A_rv = Au.rowval
+    nnz_Au = nnz(Au)
+
+    col_cnt = zeros(Int, n)
+    @inbounds for c in 1:n
+        pc = inv_perm[c]
+        for p in A_cp[c]:(A_cp[c + 1] - 1)
+            pr = inv_perm[A_rv[p]]
+            col = upper ? max(pr, pc) : min(pr, pc)
+            col_cnt[col] += 1
+        end
+    end
+
+    Ap_cp = Vector{Int}(undef, n + 1)
+    Ap_cp[1] = 1
+    @inbounds for j in 1:n
+        Ap_cp[j + 1] = Ap_cp[j] + col_cnt[j]
+    end
+
+    Ap_rv = Vector{Int}(undef, nnz_Au)
+    perm_from_Au = Vector{Int}(undef, nnz_Au)
+    cursor = copy(Ap_cp)
+    @inbounds for c in 1:n
+        pc = inv_perm[c]
+        for p in A_cp[c]:(A_cp[c + 1] - 1)
+            pr = inv_perm[A_rv[p]]
+            if upper
+                row = min(pr, pc)
+                col = max(pr, pc)
+            else
+                row = max(pr, pc)
+                col = min(pr, pc)
+            end
+            pos = cursor[col]
+            Ap_rv[pos] = row
+            perm_from_Au[pos] = p
+            cursor[col] = pos + 1
+        end
+    end
+
+    # Sort each column in ascending row order, keeping perm_from_Au aligned
+    order_buf = Int[]
+    rv_tmp = Int[]
+    map_tmp = Int[]
+    @inbounds for j in 1:n
+        lo = Ap_cp[j]
+        hi = Ap_cp[j + 1] - 1
+        len = hi - lo + 1
+        if len > 1
+            resize!(order_buf, len)
+            resize!(rv_tmp, len)
+            resize!(map_tmp, len)
+            for idx in 1:len
+                order_buf[idx] = idx
+                rv_tmp[idx] = Ap_rv[lo + idx - 1]
+                map_tmp[idx] = perm_from_Au[lo + idx - 1]
+            end
+            sort!(order_buf; by=i -> rv_tmp[i])
+            for idx in 1:len
+                k = order_buf[idx]
+                Ap_rv[lo + idx - 1] = rv_tmp[k]
+                perm_from_Au[lo + idx - 1] = map_tmp[k]
+            end
+        end
+    end
+
+    # Initialize to identity values so initial numeric cholesky! always succeeds
+    Ap_nz = zeros(Float64, nnz_Au)
+    @inbounds for j in 1:n
+        for p in Ap_cp[j]:(Ap_cp[j + 1] - 1)
+            if Ap_rv[p] == j
+                Ap_nz[p] = 1.0
+            end
+        end
+    end
+
+    return SparseMatrixCSC(n, n, Ap_cp, Ap_rv, Ap_nz), perm_from_Au
+end
+
+@inline function _cholmod_numeric_refactor!(cache::SparseNormalCache)::Bool
+    S = cache.chol_sparse
+    F = cache.chol_factor
+    beta = cache.chol_beta
+    n = cache.ncols
+    common = CHOLMOD.getcommon(Int)::Base.RefValue{LSS.cholmod_common_struct}
+    st = if cache.chol_is_super
+        GC.@preserve S F beta common begin
+            ccall((:cholmod_l_super_numeric, LSS.libcholmod), Cint,
+                  (Ptr{CHOLMOD.cholmod_sparse}, Ptr{Cvoid}, Ptr{Float64},
+                   Ptr{CHOLMOD.cholmod_factor}, Ref{LSS.cholmod_common_struct}),
+                  pointer(S), C_NULL, pointer(beta), pointer(F), common)
+        end
+    else
+        GC.@preserve S F beta common begin
+            ccall((:cholmod_l_rowfac, LSS.libcholmod), Cint,
+                  (Ptr{CHOLMOD.cholmod_sparse}, Ptr{Cvoid}, Ptr{Float64},
+                   Csize_t, Csize_t, Ptr{CHOLMOD.cholmod_factor}, Ref{LSS.cholmod_common_struct}),
+                  pointer(S), C_NULL, pointer(beta), Csize_t(0), Csize_t(n), pointer(F), common)
+        end
+    end
+    return st != 0 && issuccess(F)
+end
+
+@inline function _cholmod_solve_permuted!(
+    delta::AbstractVector{Float64},
+    cache::SparseNormalCache,
+)::Bool
+    n = cache.ncols
+    perm = cache.perm
+    g = cache.g
+    B = cache.chol_B
+    X = cache.chol_X
+    F = cache.chol_factor
+    Xh = cache.chol_Xh
+    Yh = cache.chol_Yh
+    Eh = cache.chol_Eh
+    common = CHOLMOD.getcommon(Int)::Base.RefValue{LSS.cholmod_common_struct}
+
+    GC.@preserve B g perm begin
+        pb = Ptr{Float64}(unsafe_load(pointer(B)).x)
+        @inbounds for i in 1:n
+            unsafe_store!(pb, g[perm[i]], i)
+        end
+    end
+
+    st = GC.@preserve F B X Xh Yh Eh common begin
+        Xh[] = pointer(X)
+        ccall((:cholmod_l_solve2, LSS.libcholmod), Cint,
+              (Cint, Ptr{CHOLMOD.cholmod_factor}, Ptr{CHOLMOD.cholmod_dense_struct}, Ptr{Cvoid},
+               Ref{Ptr{CHOLMOD.cholmod_dense_struct}}, Ptr{Cvoid},
+               Ref{Ptr{CHOLMOD.cholmod_dense_struct}}, Ref{Ptr{CHOLMOD.cholmod_dense_struct}},
+               Ref{LSS.cholmod_common_struct}),
+              Cint(CHOLMOD.CHOLMOD_A), pointer(F), pointer(B), C_NULL,
+              Xh, C_NULL, Yh, Eh, common)
+    end
+    st == 0 && return false
+
+    GC.@preserve X delta perm begin
+        px = Ptr{Float64}(unsafe_load(pointer(X)).x)
+        @inbounds for i in 1:n
+            delta[perm[i]] = unsafe_load(px, i)
+        end
+    end
+    return true
 end
 
 """Build a full symmetric CSC pattern from upper-triangular `Au` plus an index map."""
@@ -290,23 +486,118 @@ function make_sparse_normal_cache(J::SparseMatrixCSC{Float64,Int})::SparseNormal
         diag_idx[j] = idx
     end
 
-    # 3. Persistent CHOLMOD upper-triangular matrix & one-time symbolic analysis
-    chol_sparse = SparseArrays.CHOLMOD.Sparse{Float64,Int}(Au, 1)
+    # 3. Compute one-time AMD fill-reducing permutation, then pre-permute the CSC
+    #    triangle so per-iteration CHOLMOD numeric refactorization & solve2 run in place
+    #    with zero heap allocations.
+    if n == 0
+        chol_sparse = CHOLMOD.Sparse{Float64,Int}(Au, 1)
+        chol_factor = CHOLMOD.symbolic(chol_sparse)
+        chol_B = CHOLMOD.allocate_dense(0, 1, 1, Float64)
+        chol_X = CHOLMOD.allocate_dense(0, 1, 1, Float64)
+        return SparseNormalCache(
+            m, n,
+            row_ptr, row_col, row_jnz,
+            Au, diag_idx, zeros(Float64, 0),
+            zeros(Float64, 0), zeros(Float64, 0),
+            Int[], Int[],
+            chol_sparse, chol_factor, false, [0.0, 0.0],
+            chol_B, chol_X,
+            Ref(pointer(chol_X)),
+            Ref(Ptr{CHOLMOD.cholmod_dense_struct}(C_NULL)),
+            Ref(Ptr{CHOLMOD.cholmod_dense_struct}(C_NULL)),
+            nothing, Int[], nothing,
+            1, 0, 0, 0,
+        )
+    end
+
+    chol_orig = CHOLMOD.Sparse{Float64,Int}(Au, 1)
+    F_amd = CHOLMOD.symbolic(chol_orig)
+    perm = Vector{Int}(CHOLMOD.get_perm(F_amd))
+    inv_perm = Vector{Int}(undef, n)
+    @inbounds for i in 1:n
+        inv_perm[perm[i]] = i
+    end
+    id_perm = collect(1:n)
+
+    # Start with pre-permuted upper triangle (required by cholmod_l_rowfac)
+    Ap_up, perm_from_Au = _build_permuted_triangle(Au, inv_perm, true)
+    chol_sparse = CHOLMOD.Sparse{Float64,Int}(Ap_up, 1)
     GC.@preserve chol_sparse begin
         cs = unsafe_load(pointer(chol_sparse))
         @assert cs.stype == 1 && cs.sorted != 0 && cs.packed != 0 && cs.nzmax >= nnz_Au
     end
-    chol_factor = SparseArrays.CHOLMOD.symbolic(chol_sparse)
+    chol_factor = CHOLMOD.symbolic(chol_sparse; perm=id_perm, postorder=false, userperm_only=true)
+    # Initialize numeric LL' factor on identity values (always strictly SPD)
+    cholesky!(chol_factor, chol_sparse; check=false)
+    f_info = unsafe_load(pointer(chol_factor))
+    chol_is_super = (f_info.is_super != 0)
 
-    return SparseNormalCache(
+    if chol_is_super
+        # Supernodal cholmod_l_super_numeric requires stype == -1 (lower triangle)
+        Ap_lo, map_lo = _build_permuted_triangle(Au, inv_perm, false)
+        chol_sparse_lo = CHOLMOD.Sparse{Float64,Int}(Ap_lo, -1)
+        chol_factor_lo = CHOLMOD.symbolic(chol_sparse_lo; perm=id_perm, postorder=false, userperm_only=true)
+        cholesky!(chol_factor_lo, chol_sparse_lo; check=false)
+        f_lo = unsafe_load(pointer(chol_factor_lo))
+        if f_lo.is_super != 0
+            chol_sparse = chol_sparse_lo
+            chol_factor = chol_factor_lo
+            perm_from_Au = map_lo
+            chol_is_super = true
+        else
+            chol_is_super = false
+        end
+    end
+
+    chol_B = CHOLMOD.allocate_dense(n, 1, n, Float64)
+    chol_X = CHOLMOD.allocate_dense(n, 1, n, Float64)
+    GC.@preserve chol_B begin
+        pb = Ptr{Float64}(unsafe_load(pointer(chol_B)).x)
+        @inbounds for i in 1:n
+            unsafe_store!(pb, 0.0, i)
+        end
+    end
+    chol_Xh = Ref(pointer(chol_X))
+    chol_Yh = Ref(Ptr{CHOLMOD.cholmod_dense_struct}(C_NULL))
+    chol_Eh = Ref(Ptr{CHOLMOD.cholmod_dense_struct}(C_NULL))
+
+    cache = SparseNormalCache(
         m, n,
         row_ptr, row_col, row_jnz,
         Au, diag_idx, zeros(Float64, n),
         zeros(Float64, n), zeros(Float64, n),
-        chol_sparse, chol_factor,
+        perm, perm_from_Au,
+        chol_sparse, chol_factor, chol_is_super, [0.0, 0.0],
+        chol_B, chol_X, chol_Xh, chol_Yh, chol_Eh,
         nothing, Int[], nothing,
         1, 0, 0, 0,
     )
+
+    finalizer(cache) do c
+        if c.chol_Yh[] != C_NULL
+            CHOLMOD.free!(c.chol_Yh[])
+            c.chol_Yh[] = C_NULL
+        end
+        if c.chol_Eh[] != C_NULL
+            CHOLMOD.free!(c.chol_Eh[])
+            c.chol_Eh[] = C_NULL
+        end
+    end
+
+    # Pre-initialize CHOLMOD solve2 workspace buffers (Y, E) once at cache creation
+    common = CHOLMOD.getcommon(Int)
+    GC.@preserve cache common begin
+        cache.chol_Xh[] = pointer(cache.chol_X)
+        ccall((:cholmod_l_solve2, LSS.libcholmod), Cint,
+              (Cint, Ptr{CHOLMOD.cholmod_factor}, Ptr{CHOLMOD.cholmod_dense_struct}, Ptr{Cvoid},
+               Ref{Ptr{CHOLMOD.cholmod_dense_struct}}, Ptr{Cvoid},
+               Ref{Ptr{CHOLMOD.cholmod_dense_struct}}, Ref{Ptr{CHOLMOD.cholmod_dense_struct}},
+               Ref{LSS.cholmod_common_struct}),
+              Cint(CHOLMOD.CHOLMOD_A), pointer(cache.chol_factor), pointer(cache.chol_B), C_NULL,
+              cache.chol_Xh, C_NULL, cache.chol_Yh, cache.chol_Eh, common)
+    end
+
+    return cache
 end
 
 """
@@ -372,13 +663,14 @@ function update_normal_equations!(
         A_nz[d_pos] = hjj + lam * max(hjj, DIAG_FLOOR)
     end
 
-    _sync_cholmod_values!(cache.chol_sparse, A_nz)
+    _sync_cholmod_values!(cache.chol_sparse, A_nz, cache.perm_from_Au)
     return nothing
 end
 
 """
 Solve the Marquardt-damped normal equations using a precomputed `SparseNormalCache`
-with CHOLMOD numeric refactorization (`cholesky!`) and cached UMFPACK LU (`lu!`) fallback.
+with zero-allocation in-place CHOLMOD numeric refactorization/solve and cached
+UMFPACK LU (`lu!`) fallback.
 """
 function solve_sparse_damped!(
     cache::SparseNormalCache,
@@ -397,11 +689,10 @@ function solve_sparse_damped!(
     solved = false
     fact_name = "cholmod"
     try
-        cholesky!(cache.chol_factor, cache.chol_sparse; check=false)
+        ok_fac = _cholmod_numeric_refactor!(cache)
         cache.chol_refactors += 1
-        if issuccess(cache.chol_factor)
-            ldiv!(delta, cache.chol_factor, cache.g)
-            solved = all(isfinite, delta)
+        if ok_fac && _cholmod_solve_permuted!(delta, cache)
+            solved = _all_finite(delta)
         end
     catch
         solved = false
@@ -426,7 +717,7 @@ function solve_sparse_damped!(
             F_lu = cache.umf_factor
             if F_lu !== nothing && issuccess(F_lu)
                 ldiv!(delta, F_lu, cache.g)
-                solved = all(isfinite, delta)
+                solved = _all_finite(delta)
             end
         catch
             solved = false

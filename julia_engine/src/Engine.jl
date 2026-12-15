@@ -15,6 +15,7 @@ const LAM_MIN = 1e-9
 const LAM_MAX = 1e6
 const ACCEPT_REL = 1e-8
 const DRAG_MAX_ROTATION = 0.1
+const BlasInt = LinearAlgebra.BlasInt
 
 struct ComponentPlanJL
     joint_indices::Vector{Int}          # 1-based global joint indices
@@ -39,8 +40,8 @@ struct PreparedModelJL
     n_rows::Vector{Int}
     marker1_o::Vector{SVector{3,Float64}}
     marker2_o::Vector{SVector{3,Float64}}
-    marker1_R::Vector{SMatrix{3,3,Float64}}
-    marker2_R::Vector{SMatrix{3,3,Float64}}
+    marker1_R::Vector{SMatrix{3,3,Float64,9}}
+    marker2_R::Vector{SMatrix{3,3,Float64,9}}
     axis_local::Vector{SVector{3,Float64}}
     components::Vector{ComponentPlanJL}
     analysis_plan::ComponentPlanJL
@@ -50,7 +51,7 @@ end
 Fixed structural sparse Jacobian, scatter map, and cached normal-equations solver
 for one `(model, plan, pin_col, pin_width)` combination.
 """
-struct SparsePlanCache
+mutable struct SparsePlanCache
     model::PreparedModelJL
     plan::ComponentPlanJL
     pin_col::Int          # -1 if no pin, else 0-based pin column
@@ -62,58 +63,27 @@ struct SparsePlanCache
     solver_cache::SparseNormalCache
 end
 
-mutable struct WorkspaceJL
-    origin::Vector{SVector{3,Float64}}
-    rotation::Vector{SMatrix{3,3,Float64}}
-    trial_origin::Vector{SVector{3,Float64}}
-    trial_rotation::Vector{SMatrix{3,3,Float64}}
-    residual::Vector{Float64}
-    weighted::Vector{Float64}
-    blocks1::Vector{SMatrix{6,6,Float64}}
-    blocks2::Vector{SMatrix{6,6,Float64}}
-    jacobian::Matrix{Float64}
-    normal::Matrix{Float64}
-    system::Matrix{Float64}
-    gradient::Vector{Float64}
-    delta::Vector{Float64}
-    # Sparse assembly buffers (CSC triplets, used only during one-time pattern builds)
-    sp_I::Vector{Int}
-    sp_J::Vector{Int}
-    sp_V::Vector{Float64}
-    # Cached fixed-pattern sparse Jacobians & symbolic factorizations per (model, plan, pin_col, pin_width)
-    sparse_cache::Dict{Tuple{UInt,UInt,Int,Int},SparsePlanCache}
-    sparse_cache_builds::Int
+"""Preallocated scratch buffers for zero-allocation LAPACK SVD diagnostics in `_analyze_plan`."""
+mutable struct AnalysisScratch
+    j_work::Vector{Float64}
+    svals::Vector{Float64}
+    work::Vector{Float64}
+    iwork::Vector{BlasInt}
+    u_dummy::Vector{Float64}
+    vt_dummy::Vector{Float64}
+    info::Base.RefValue{BlasInt}
 end
 
-function make_workspace(model::PreparedModelJL)::WorkspaceJL
-    max_rows = max(model.analysis_plan.n_residual_rows, 1) + 6
-    max_cols = max(model.analysis_plan.ncols, 1)
-    for c in model.components
-        max_rows = max(max_rows, c.n_residual_rows + 6)
-        max_cols = max(max_cols, c.ncols)
-    end
-    I3 = SMatrix{3,3,Float64}(I)
-    z3 = zero(SVector{3,Float64})
-    z66 = zero(SMatrix{6,6,Float64})
-    return WorkspaceJL(
-        fill(z3, model.n_slots),
-        fill(I3, model.n_slots),
-        fill(z3, model.n_slots),
-        fill(I3, model.n_slots),
-        zeros(Float64, max_rows),
-        zeros(Float64, max_rows),
-        fill(z66, max(model.n_joints, 1)),
-        fill(z66, max(model.n_joints, 1)),
-        zeros(Float64, max_rows, max_cols),
-        zeros(Float64, max_cols, max_cols),
-        zeros(Float64, max_cols, max_cols),
-        zeros(Float64, max_cols),
-        zeros(Float64, max_cols),
-        Int[],
-        Int[],
-        Float64[],
-        Dict{Tuple{UInt,UInt,Int,Int},SparsePlanCache}(),
-        0,
+function _make_analysis_scratch(max_m::Int, max_n::Int)::AnalysisScratch
+    minmn = max(min(max_m, max_n), 1)
+    return AnalysisScratch(
+        Vector{Float64}(undef, max(max_m * max_n, 1)),
+        Vector{Float64}(undef, minmn),
+        Vector{Float64}(undef, 1),
+        Vector{BlasInt}(undef, 8 * minmn),
+        Vector{Float64}(undef, 1),
+        Vector{Float64}(undef, 1),
+        Ref{BlasInt}(0),
     )
 end
 
@@ -135,15 +105,114 @@ mutable struct PhaseTraceJL
 end
 
 function PhaseTraceJL(enabled::Bool)
+    phases = Dict{String,Float64}()
+    sizehint!(phases, 8)
     return PhaseTraceJL(
-        enabled, Dict{String,Float64}(), 0, 0, 0, 0, 0, 0, "", 0.0, nothing, false, false, ""
+        enabled, phases, 0, 0, 0, 0, 0, 0, "", 0.0, nothing, false, false, ""
     )
+end
+
+@inline function _reset_trace!(tr::PhaseTraceJL, enabled::Bool)
+    tr.enabled = enabled
+    empty!(tr.phases_s)
+    tr.iterations = 0
+    tr.accepted_steps = 0
+    tr.rejected_steps = 0
+    tr.linear_solves = 0
+    tr.linear_iterations = 0
+    tr.linear_failures = 0
+    tr.linear_solver = ""
+    tr.last_step_norm = 0.0
+    tr.pin_error = nothing
+    tr.joint_feasible = false
+    tr.numerical_failure = false
+    tr.failure_reason = ""
+    return tr
 end
 
 @inline function _add_phase!(tr::PhaseTraceJL, name::String, dt::Float64)
     if tr.enabled
         tr.phases_s[name] = get(tr.phases_s, name, 0.0) + dt
     end
+end
+
+mutable struct WorkspaceJL
+    origin::Vector{SVector{3,Float64}}
+    rotation::Vector{SMatrix{3,3,Float64,9}}
+    trial_origin::Vector{SVector{3,Float64}}
+    trial_rotation::Vector{SMatrix{3,3,Float64,9}}
+    residual::Vector{Float64}
+    weighted::Vector{Float64}
+    blocks1::Vector{SMatrix{6,6,Float64,36}}
+    blocks2::Vector{SMatrix{6,6,Float64,36}}
+    jacobian::Matrix{Float64}
+    normal::Matrix{Float64}
+    system::Matrix{Float64}
+    gradient::Vector{Float64}
+    delta::Vector{Float64}
+    ipiv::Vector{BlasInt}
+    # Sparse assembly buffers (CSC triplets, used only during one-time pattern builds)
+    sp_I::Vector{Int}
+    sp_J::Vector{Int}
+    sp_V::Vector{Float64}
+    # Cached fixed-pattern sparse Jacobians & symbolic factorizations per (model, plan, pin_col, pin_width)
+    sparse_cache::Dict{Tuple{UInt,UInt,Int,Int},SparsePlanCache}
+    sparse_cache_builds::Int
+    # Reusable per-call output containers (valid until next solve on this workspace)
+    trace::PhaseTraceJL
+    per_joint_residual::Dict{String,Float64}
+    moved_bodies::Vector{Int}
+    redundant_joints::Vector{String}
+    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
+    # Lazy scratch for SVD diagnostics (_analyze_plan)
+    analysis::Union{Nothing,AnalysisScratch}
+end
+
+function make_workspace(model::PreparedModelJL)::WorkspaceJL
+    max_rows = max(model.analysis_plan.n_residual_rows, 1) + 6
+    max_cols = max(model.analysis_plan.ncols, 1)
+    for c in model.components
+        max_rows = max(max_rows, c.n_residual_rows + 6)
+        max_cols = max(max_cols, c.ncols)
+    end
+    I3 = SMatrix{3,3,Float64,9}(I)
+    z3 = zero(SVector{3,Float64})
+    z66 = zero(SMatrix{6,6,Float64,36})
+    per_joint = Dict{String,Float64}()
+    sizehint!(per_joint, max(model.n_joints, 1))
+    moved = Int[]
+    sizehint!(moved, max(length(model.body_ids), 1))
+    redundant = String[]
+    sizehint!(redundant, max(model.n_joints, 1))
+    poses = Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}()
+    sizehint!(poses, max(length(model.body_ids), 1))
+    return WorkspaceJL(
+        fill(z3, model.n_slots),
+        fill(I3, model.n_slots),
+        fill(z3, model.n_slots),
+        fill(I3, model.n_slots),
+        zeros(Float64, max_rows),
+        zeros(Float64, max_rows),
+        fill(z66, max(model.n_joints, 1)),
+        fill(z66, max(model.n_joints, 1)),
+        zeros(Float64, max_rows, max_cols),
+        zeros(Float64, max_cols, max_cols),
+        zeros(Float64, max_cols, max_cols),
+        zeros(Float64, max_cols),
+        zeros(Float64, max_cols),
+        Vector{BlasInt}(undef, max_cols),
+        Int[],
+        Int[],
+        Float64[],
+        Dict{Tuple{UInt,UInt,Int,Int},SparsePlanCache}(),
+        0,
+        PhaseTraceJL(false),
+        per_joint,
+        moved,
+        redundant,
+        poses,
+        nothing,
+    )
 end
 
 struct SolveResultJL
@@ -161,18 +230,28 @@ struct SolveResultJL
     message::String
     wall_s::Float64
     trace::PhaseTraceJL
-    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}
+    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
+end
+
+struct PlanSolveSummary
+    converged::Bool
+    finite::Bool
+    iterations::Int
+    final_residual_norm::Float64
+    max_residual::Float64
+    has_pin_error::Bool
+    pin_error::Float64
 end
 
 """Evaluate residuals (and optionally ForwardDiff AD Jacobian blocks) for a component."""
 function evaluate_plan!(
     model::PreparedModelJL,
     origin::Vector{SVector{3,Float64}},
-    rotation::Vector{SMatrix{3,3,Float64}},
+    rotation::Vector{SMatrix{3,3,Float64,9}},
     plan::ComponentPlanJL,
     residual_out::Vector{Float64},
-    blocks1_out::Vector{SMatrix{6,6,Float64}},
-    blocks2_out::Vector{SMatrix{6,6,Float64}},
+    blocks1_out::Vector{SMatrix{6,6,Float64,36}},
+    blocks2_out::Vector{SMatrix{6,6,Float64,36}},
     write_blocks::Bool,
 )::Int
     cursor = 0
@@ -214,8 +293,8 @@ end
 function assemble_dense!(
     plan::ComponentPlanJL,
     model::PreparedModelJL,
-    blocks1::Vector{SMatrix{6,6,Float64}},
-    blocks2::Vector{SMatrix{6,6,Float64}},
+    blocks1::Vector{SMatrix{6,6,Float64,36}},
+    blocks2::Vector{SMatrix{6,6,Float64,36}},
     J::AbstractMatrix{Float64},
     joint_weight::Float64,
 )
@@ -358,11 +437,11 @@ function get_sparse_plan_cache!(
     model::PreparedModelJL,
     plan::ComponentPlanJL,
     n_system::Int,
-    pin_col::Union{Nothing,Int},
+    pin_col::Int,
     pin_width::Int,
 )::SparsePlanCache
-    pin_col_key = (pin_col === nothing || pin_width <= 0) ? -1 : pin_col
-    pw = (pin_col === nothing || pin_width <= 0) ? 0 : pin_width
+    pin_col_key = (pin_col < 0 || pin_width <= 0) ? -1 : pin_col
+    pw = (pin_col < 0 || pin_width <= 0) ? 0 : pin_width
     key = (objectid(model), objectid(plan), pin_col_key, pw)
     cached = get(ws.sparse_cache, key, nothing)
     if cached !== nothing && cached.model === model && cached.plan === plan &&
@@ -373,6 +452,17 @@ function get_sparse_plan_cache!(
     ws.sparse_cache[key] = entry
     ws.sparse_cache_builds += 1
     return entry
+end
+
+@inline function get_sparse_plan_cache!(
+    ws::WorkspaceJL,
+    model::PreparedModelJL,
+    plan::ComponentPlanJL,
+    n_system::Int,
+    pin_col::Nothing,
+    pin_width::Int,
+)::SparsePlanCache
+    return get_sparse_plan_cache!(ws, model, plan, n_system, -1, 0)
 end
 
 """Overwrite the fixed-pattern sparse Jacobian's `nzval` in place (allocation-free)."""
@@ -473,9 +563,9 @@ end
     out::AbstractVector{Float64},
     row0::Int,
     p::SVector{3,Float64},
-    R::SMatrix{3,3,Float64},
+    R::SMatrix{3,3,Float64,9},
     target_p::SVector{3,Float64},
-    target_R::SMatrix{3,3,Float64},
+    target_R::SMatrix{3,3,Float64,9},
     pin_orientation::Bool,
     pin_sqrt::Float64,
 )::Int
@@ -571,9 +661,27 @@ function _project_current!(ws::WorkspaceJL, slots::Vector{Int})
     end
 end
 
+@inline function _vec_finite(v::AbstractVector{Float64})::Bool
+    @inbounds for i in eachindex(v)
+        if !isfinite(v[i])
+            return false
+        end
+    end
+    return true
+end
+
 function _poses_finite(ws::WorkspaceJL, body_ids::Vector{Int}, model::PreparedModelJL)::Bool
     @inbounds for bid in body_ids
         slot = model.slot_of[bid]
+        if !all(isfinite, ws.origin[slot]) || !all(isfinite, ws.rotation[slot])
+            return false
+        end
+    end
+    return true
+end
+
+function _slots_finite(ws::WorkspaceJL, slots::Vector{Int})::Bool
+    @inbounds for slot in slots
         if !all(isfinite, ws.origin[slot]) || !all(isfinite, ws.rotation[slot])
             return false
         end
@@ -602,8 +710,9 @@ function _correct_drag_trial!(
     g_view = @view ws.gradient[1:ncols]
     d_view = @view ws.delta[1:ncols]
     sys_view = @view ws.system[1:ncols, 1:ncols]
+    ipiv_view = @view ws.ipiv[1:ncols]
 
-    sp_cache = use_sparse ? get_sparse_plan_cache!(ws, model, plan, nrows, nothing, 0) : nothing
+    sp_cache = use_sparse ? get_sparse_plan_cache!(ws, model, plan, nrows, -1, 0) : nothing
 
     for _ in 1:5
         evaluate_plan!(model, ws.trial_origin, ws.trial_rotation, plan, ws.residual, ws.blocks1, ws.blocks2, true)
@@ -629,7 +738,7 @@ function _correct_drag_trial!(
             step = solve_sparse_damped!(sc.solver_cache, J_sp, r_view, LAM_MIN, d_view)
         else
             assemble_dense!(plan, model, ws.blocks1, ws.blocks2, J_view, 1.0)
-            step = solve_dense_damped!(J_view, r_view, LAM_MIN, H_view, g_view, d_view, sys_view)
+            step = solve_dense_damped!(J_view, r_view, LAM_MIN, H_view, g_view, d_view, sys_view, ipiv_view)
         end
         trace.linear_solves += 1
         trace.linear_iterations += step.iterations
@@ -649,17 +758,22 @@ function _correct_drag_trial!(
     end
 end
 
-function _joint_norms(model::PreparedModelJL, ws::WorkspaceJL, plan::ComponentPlanJL)
-    norms = Dict{String,Float64}()
+function _joint_norms!(
+    norms::Dict{String,Float64},
+    model::PreparedModelJL,
+    ws::WorkspaceJL,
+    plan::ComponentPlanJL,
+)
     if plan.n_residual_rows == 0
-        for name in plan.joint_names
+        @inbounds for name in plan.joint_names
             norms[name] = 0.0
         end
         return norms
     end
     evaluate_plan!(model, ws.origin, ws.rotation, plan, ws.residual, ws.blocks1, ws.blocks2, false)
     cursor = 0
-    @inbounds for (local_i, name) in enumerate(plan.joint_names)
+    @inbounds for local_i in eachindex(plan.joint_names)
+        name = plan.joint_names[local_i]
         w = plan.row_counts[local_i]
         s = 0.0
         for r in 1:w
@@ -672,58 +786,156 @@ function _joint_norms(model::PreparedModelJL, ws::WorkspaceJL, plan::ComponentPl
     return norms
 end
 
-function _rank(svals::Vector{Float64}, tol::Float64)::Int
-    isempty(svals) && return 0
+function _rank(svals::Vector{Float64}, k::Int, tol::Float64)::Int
+    k <= 0 && return 0
     thresh = max(tol, svals[1] * 1e-8)
     c = 0
-    @inbounds for v in svals
-        if v > thresh
+    @inbounds for i in 1:k
+        if svals[i] > thresh
             c += 1
         end
     end
     return c
 end
 
-function _analyze_plan(
+function _ensure_analysis_scratch!(ws::WorkspaceJL, m::Int, n::Int)::AnalysisScratch
+    needed_j = max(m * n, 1)
+    minmn = max(min(m, n), 1)
+    sc = ws.analysis
+    if sc === nothing
+        sc = _make_analysis_scratch(m, n)
+        ws.analysis = sc
+    else
+        if length(sc.j_work) < needed_j
+            resize!(sc.j_work, needed_j)
+        end
+        if length(sc.svals) < minmn
+            resize!(sc.svals, minmn)
+        end
+        if length(sc.iwork) < 8 * minmn
+            resize!(sc.iwork, 8 * minmn)
+        end
+    end
+    return sc
+end
+
+"""
+Compute singular values of the packed column-major `(m, n)` matrix stored in
+`sc.j_work[1:(m*n)]` (overwriting it in place) via LAPACK `dgesdd_('N', ...)`.
+Writes the `min(m, n)` singular values into `sc.svals[1:min(m, n)]`.
+Zero heap allocations once `sc.work` has reached optimal size.
+"""
+function _svdvals_inplace!(sc::AnalysisScratch, m::Int, n::Int)::Int
+    k = min(m, n)
+    k == 0 && return 0
+    bm = BlasInt(m)
+    bn = BlasInt(n)
+    lda = BlasInt(max(1, m))
+    ldu = BlasInt(1)
+    ldvt = BlasInt(1)
+    job = UInt8('N')
+    j_work = sc.j_work
+    svals = sc.svals
+    u_dummy = sc.u_dummy
+    vt_dummy = sc.vt_dummy
+    iwork = sc.iwork
+    info = sc.info
+
+    # Workspace query (0 allocations)
+    lwork_q = BlasInt(-1)
+    work = sc.work
+    GC.@preserve j_work svals u_dummy vt_dummy work iwork info begin
+        ccall((LinearAlgebra.BLAS.@blasfunc(dgesdd_), LinearAlgebra.BLAS.libblastrampoline), Cvoid,
+              (Ref{UInt8}, Ref{BlasInt}, Ref{BlasInt}, Ptr{Float64},
+               Ref{BlasInt}, Ptr{Float64}, Ptr{Float64}, Ref{BlasInt},
+               Ptr{Float64}, Ref{BlasInt}, Ptr{Float64}, Ref{BlasInt},
+               Ptr{BlasInt}, Ref{BlasInt}, Clong),
+              job, bm, bn, j_work, lda, svals, u_dummy, ldu, vt_dummy, ldvt,
+              work, lwork_q, iwork, info, 1)
+    end
+    needed_work = max(1, Int(work[1]))
+    if length(sc.work) < needed_work
+        resize!(sc.work, needed_work)
+        work = sc.work
+    end
+    lwork = BlasInt(length(work))
+    GC.@preserve j_work svals u_dummy vt_dummy work iwork info begin
+        ccall((LinearAlgebra.BLAS.@blasfunc(dgesdd_), LinearAlgebra.BLAS.libblastrampoline), Cvoid,
+              (Ref{UInt8}, Ref{BlasInt}, Ref{BlasInt}, Ptr{Float64},
+               Ref{BlasInt}, Ptr{Float64}, Ptr{Float64}, Ref{BlasInt},
+               Ptr{Float64}, Ref{BlasInt}, Ptr{Float64}, Ref{BlasInt},
+               Ptr{BlasInt}, Ref{BlasInt}, Clong),
+              job, bm, bn, j_work, lda, svals, u_dummy, ldu, vt_dummy, ldvt,
+              work, lwork, iwork, info, 1)
+    end
+    if info[] != 0
+        # Rare dgesdd convergence failure: fall back to allocating svdvals on a copy
+        A_copy = reshape(copy(@view j_work[1:(m * n)]), m, n)
+        sv = svdvals!(A_copy)
+        @inbounds for i in 1:k
+            svals[i] = sv[i]
+        end
+    end
+    return k
+end
+
+function _analyze_plan!(
+    redundant::Vector{String},
     model::PreparedModelJL,
     ws::WorkspaceJL,
     plan::ComponentPlanJL,
     tol::Float64,
     trace::PhaseTraceJL,
-)::Tuple{Vector{String},Int}
+)::Int
     t0 = trace.enabled ? time_ns() : UInt64(0)
+    empty!(redundant)
     n_movable = length(plan.movable_body_ids)
     if n_movable == 0
         _add_phase!(trace, "diagnostics", trace.enabled ? (time_ns() - t0) * 1e-9 : 0.0)
-        return String[], 0
+        return 0
     end
     n_unknown = 6 * n_movable
     n_eq = plan.n_residual_rows
+    ncols = plan.ncols
     if n_eq == 0
         _add_phase!(trace, "diagnostics", trace.enabled ? (time_ns() - t0) * 1e-9 : 0.0)
-        return String[], n_unknown
+        return n_unknown
     end
 
     evaluate_plan!(model, ws.origin, ws.rotation, plan, ws.residual, ws.blocks1, ws.blocks2, true)
-    J_full = zeros(Float64, n_eq, plan.ncols)
+    J_full = @view ws.jacobian[1:n_eq, 1:ncols]
     assemble_dense!(plan, model, ws.blocks1, ws.blocks2, J_full, 1.0)
-    svals = svdvals(J_full)
-    rank = _rank(svals, tol)
-    redundant = String[]
+
+    sc = _ensure_analysis_scratch!(ws, n_eq, ncols)
+    j_work = sc.j_work
+    @inbounds for col in 1:ncols
+        base = (col - 1) * n_eq
+        for r in 1:n_eq
+            j_work[base + r] = J_full[r, col]
+        end
+    end
+    k_full = _svdvals_inplace!(sc, n_eq, ncols)
+    rank = _rank(sc.svals, k_full, tol)
+
     if n_eq > rank
         start = 1
-        for (name, count) in zip(plan.joint_names, plan.row_counts)
+        @inbounds for local_i in eachindex(plan.joint_names)
+            name = plan.joint_names[local_i]
+            count = plan.row_counts[local_i]
             stop = start + count - 1
             n_kept = n_eq - count
             if n_kept > 0
-                reduced = Matrix{Float64}(undef, n_kept, plan.ncols)
-                if start > 1
-                    reduced[1:(start - 1), :] .= @view J_full[1:(start - 1), :]
+                for col in 1:ncols
+                    base = (col - 1) * n_kept
+                    for r in 1:(start - 1)
+                        j_work[base + r] = J_full[r, col]
+                    end
+                    for r in (stop + 1):n_eq
+                        j_work[base + (r - count)] = J_full[r, col]
+                    end
                 end
-                if stop < n_eq
-                    reduced[start:n_kept, :] .= @view J_full[(stop + 1):n_eq, :]
-                end
-                r_red = _rank(svdvals(reduced), tol)
+                k_red = _svdvals_inplace!(sc, n_kept, ncols)
+                r_red = _rank(sc.svals, k_red, tol)
             else
                 r_red = 0
             end
@@ -735,7 +947,7 @@ function _analyze_plan(
     end
     dof = max(0, n_unknown - rank)
     _add_phase!(trace, "diagnostics", trace.enabled ? (time_ns() - t0) * 1e-9 : 0.0)
-    return redundant, dof
+    return dof
 end
 
 """Core fused Levenberg-Marquardt loop for one connected component."""
@@ -743,31 +955,36 @@ function _solve_plan!(
     model::PreparedModelJL,
     ws::WorkspaceJL,
     plan::ComponentPlanJL,
-    trace::PhaseTraceJL;
+    trace::PhaseTraceJL,
+    per_joint_out::Dict{String,Float64};
     max_iters::Int,
     tol::Float64,
     joint_weight::Float64,
-    pin_body_id::Union{Nothing,Int},
+    has_pin::Bool,
+    pin_body_id::Int,
     pin_target_o::SVector{3,Float64},
-    pin_target_R::SMatrix{3,3,Float64},
+    pin_target_R::SMatrix{3,3,Float64,9},
     pin_weight::Float64,
     pin_orientation::Bool,
     use_sparse::Bool,
-)
+)::PlanSolveSummary
     n_joint = plan.n_residual_rows
     ncols = plan.ncols
     slots = plan.movable_slots
 
-    pin_col::Union{Nothing,Int} = nothing
-    pin_slot::Union{Nothing,Int} = nothing
-    if pin_body_id !== nothing
-        idx = findfirst(==(pin_body_id), plan.movable_body_ids)
-        if idx !== nothing
-            pin_col = 6 * (idx - 1)
-            pin_slot = plan.movable_slots[idx]
+    pin_col = -1
+    pin_slot = 0
+    if has_pin
+        mids = plan.movable_body_ids
+        @inbounds for idx in eachindex(mids)
+            if mids[idx] == pin_body_id
+                pin_col = 6 * (idx - 1)
+                pin_slot = slots[idx]
+                break
+            end
         end
     end
-    use_pin = pin_slot !== nothing
+    use_pin = pin_slot > 0
     pin_sqrt = use_pin ? sqrt(max(pin_weight, 0.0)) : 0.0
     pin_width = use_pin ? (pin_orientation ? 6 : 3) : 0
     n_system = n_joint + pin_width
@@ -782,7 +999,6 @@ function _solve_plan!(
     iterations = 0
     jnorm = Inf
     jmax = Inf
-    stopped_early = false
     numerical_failure = false
     accepted_pose_finite = true
 
@@ -793,6 +1009,7 @@ function _solve_plan!(
     g_view = @view ws.gradient[1:ncols]
     d_view = @view ws.delta[1:ncols]
     sys_view = @view ws.system[1:ncols, 1:ncols]
+    ipiv_view = @view ws.ipiv[1:ncols]
 
     sp_cache = (use_sparse && ncols > 0) ?
         get_sparse_plan_cache!(ws, model, plan, n_system, pin_col, pin_width) : nothing
@@ -829,7 +1046,6 @@ function _solve_plan!(
 
         if ncols == 0
             converged = jmax < tol
-            stopped_early = true
             break
         end
 
@@ -844,7 +1060,7 @@ function _solve_plan!(
                 pin_orientation, pin_sqrt,
             )
         end
-        if !all(isfinite, r_sys_view)
+        if !_vec_finite(r_sys_view)
             numerical_failure = true
             break
         end
@@ -868,7 +1084,7 @@ function _solve_plan!(
             _add_phase!(trace, "assemble", trace.enabled ? (time_ns() - t1) * 1e-9 : 0.0)
 
             t2 = trace.enabled ? time_ns() : UInt64(0)
-            step = solve_dense_damped!(J_view, r_sys_view, lam, H_view, g_view, d_view, sys_view)
+            step = solve_dense_damped!(J_view, r_sys_view, lam, H_view, g_view, d_view, sys_view, ipiv_view)
             _add_phase!(trace, "linear", trace.enabled ? (time_ns() - t2) * 1e-9 : 0.0)
         end
 
@@ -901,7 +1117,9 @@ function _solve_plan!(
             end
             if max_turn > DRAG_MAX_ROTATION
                 frac = DRAG_MAX_ROTATION / max_turn
-                d_view .*= frac
+                @inbounds for i in eachindex(d_view)
+                    d_view[i] *= frac
+                end
                 step_norm *= frac
                 trace.last_step_norm = step_norm
             end
@@ -911,7 +1129,6 @@ function _solve_plan!(
                        norm(ws.origin[pin_slot] - pin_target_o) < tol)
         if jmax < tol && pin_settled && step_norm < max(tol, 1e-10)
             converged = true
-            stopped_early = true
             break
         end
 
@@ -945,7 +1162,7 @@ function _solve_plan!(
             _accept_trial!(ws, slots)
             trace.accepted_steps += 1
             lam = max(lam * 0.5, LAM_MIN)
-            if !_poses_finite(ws, plan.movable_body_ids, model)
+            if !_slots_finite(ws, slots)
                 accepted_pose_finite = false
                 numerical_failure = true
                 break
@@ -959,9 +1176,8 @@ function _solve_plan!(
         end
     end
 
-    norms = Dict{String,Float64}()
     if !numerical_failure
-        norms = _joint_norms(model, ws, plan)
+        _joint_norms!(per_joint_out, model, ws, plan)
         s2 = 0.0
         mx = 0.0
         @inbounds for i in 1:n_joint
@@ -979,34 +1195,40 @@ function _solve_plan!(
         converged = false
     end
 
-    pin_err = nothing
+    has_pin_err = false
+    pin_err = 0.0
     if use_pin && !numerical_failure
         pin_err = norm(ws.origin[pin_slot] - pin_target_o)
+        has_pin_err = true
         trace.pin_error = pin_err
     end
 
-    finite = accepted_pose_finite && _poses_finite(ws, plan.movable_body_ids, model)
+    finite = accepted_pose_finite && _slots_finite(ws, slots)
     if !finite
         numerical_failure = true
         converged = false
     end
     trace.numerical_failure = trace.numerical_failure || numerical_failure
 
-    return (
-        converged=converged,
-        finite=finite && !numerical_failure,
-        iterations=iterations,
-        final_residual_norm=jnorm,
-        max_residual=jmax,
-        per_joint_residual=norms,
-        moved_bodies=copy(plan.movable_body_ids),
-        pin_error=pin_err,
+    return PlanSolveSummary(
+        converged,
+        finite && !numerical_failure,
+        iterations,
+        jnorm,
+        jmax,
+        has_pin_err,
+        pin_err,
     )
 end
 
-function _collect_poses(model::PreparedModelJL, ws::WorkspaceJL, body_ids::Vector{Int})
-    poses = Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}()
-    for bid in body_ids
+function _collect_poses!(
+    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}},
+    model::PreparedModelJL,
+    ws::WorkspaceJL,
+    body_ids::Vector{Int},
+)
+    empty!(poses)
+    @inbounds for bid in body_ids
         slot = model.slot_of[bid]
         poses[bid] = (ws.origin[slot], ws.rotation[slot])
     end
@@ -1025,17 +1247,25 @@ function solve_assembly!(
     trace_enabled::Bool=false,
 )::SolveResultJL
     t_start = time_ns()
-    trace = PhaseTraceJL(trace_enabled)
+    trace = _reset_trace!(ws.trace, trace_enabled)
+    per_joint = ws.per_joint_residual
+    moved = ws.moved_bodies
+    redundant = ws.redundant_joints
+    poses = ws.poses
+    empty!(per_joint)
+    empty!(moved)
+    empty!(redundant)
+    empty!(poses)
+
     use_sparse = (linear_solver == "sparse" || linear_solver == "superlu")
     z3 = zero(SVector{3,Float64})
-    I3 = SMatrix{3,3,Float64}(I)
+    I3 = SMatrix{3,3,Float64,9}(I)
 
     if model.n_joints == 0
         trace.joint_feasible = true
         return SolveResultJL(
-            true, true, true, 0, 0.0, 0.0, Dict{String,Float64}(), Int[], String[], 0, nothing,
-            "No joints to solve.", (time_ns() - t_start) * 1e-9, trace,
-            Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}(),
+            true, true, true, 0, 0.0, 0.0, per_joint, moved, redundant, 0, nothing,
+            "No joints to solve.", (time_ns() - t_start) * 1e-9, trace, poses,
         )
     end
 
@@ -1044,21 +1274,18 @@ function solve_assembly!(
     overall_norm = 0.0
     overall_max = 0.0
     overall_finite = true
-    per_joint = Dict{String,Float64}()
-    moved = Int[]
 
     for plan in model.components
         r = _solve_plan!(
-            model, ws, plan, trace;
+            model, ws, plan, trace, per_joint;
             max_iters=max_iters, tol=tol, joint_weight=joint_weight,
-            pin_body_id=nothing, pin_target_o=z3, pin_target_R=I3,
+            has_pin=false, pin_body_id=0, pin_target_o=z3, pin_target_R=I3,
             pin_weight=0.0, pin_orientation=true, use_sparse=use_sparse,
         )
         overall_finite = overall_finite && r.finite
         overall_iters += r.iterations
         overall_conv = overall_conv && r.converged
-        merge!(per_joint, r.per_joint_residual)
-        append!(moved, r.moved_bodies)
+        append!(moved, plan.movable_body_ids)
         overall_norm = max(overall_norm, r.final_residual_norm)
         overall_max = max(overall_max, r.max_residual)
         if !r.finite
@@ -1066,10 +1293,9 @@ function solve_assembly!(
         end
     end
 
-    redundant = String[]
     dof::Union{Nothing,Int} = nothing
     if overall_finite && analyze
-        redundant, dof = _analyze_plan(model, ws, model.analysis_plan, diagnostics_tol, trace)
+        dof = _analyze_plan!(redundant, model, ws, model.analysis_plan, diagnostics_tol, trace)
     end
 
     msg = if !overall_finite
@@ -1080,7 +1306,9 @@ function solve_assembly!(
     end
     feasible = overall_finite && (overall_max < tol)
     trace.joint_feasible = feasible
-    poses = overall_finite ? _collect_poses(model, ws, moved) : Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}()
+    if overall_finite
+        _collect_poses!(poses, model, ws, moved)
+    end
 
     return SolveResultJL(
         overall_conv, overall_finite, feasible, overall_iters, overall_norm, overall_max,
@@ -1093,7 +1321,7 @@ function solve_drag!(
     ws::WorkspaceJL,
     dragged_body_id::Int,
     target_o::SVector{3,Float64},
-    target_R::SMatrix{3,3,Float64};
+    target_R::SMatrix{3,3,Float64,9};
     max_iters::Int=12,
     tol::Float64=1e-6,
     pin_weight::Float64=1.0,
@@ -1105,55 +1333,78 @@ function solve_drag!(
     trace_enabled::Bool=false,
 )::SolveResultJL
     t_start = time_ns()
-    trace = PhaseTraceJL(trace_enabled)
+    trace = _reset_trace!(ws.trace, trace_enabled)
+    per_joint = ws.per_joint_residual
+    moved = ws.moved_bodies
+    redundant = ws.redundant_joints
+    poses = ws.poses
+    empty!(per_joint)
+    empty!(moved)
+    empty!(redundant)
+    empty!(poses)
+
     use_sparse = (linear_solver == "sparse" || linear_solver == "superlu")
 
-    plan = nothing
-    for c in model.components
-        if dragged_body_id in c.movable_body_ids
-            plan = c
-            break
+    plan_idx = 0
+    comps = model.components
+    @inbounds for ci in eachindex(comps)
+        mids = comps[ci].movable_body_ids
+        for bi in eachindex(mids)
+            if mids[bi] == dragged_body_id
+                plan_idx = ci
+                break
+            end
         end
+        plan_idx != 0 && break
     end
-    if plan === nothing || plan.n_residual_rows == 0 || isempty(plan.movable_body_ids)
+
+    if plan_idx == 0
         trace.joint_feasible = true
         return SolveResultJL(
-            true, true, true, 0, 0.0, 0.0, Dict{String,Float64}(), Int[], String[], nothing, 0.0,
-            "Dragged body is not joint-constrained.", (time_ns() - t_start) * 1e-9, trace,
-            Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}(),
+            true, true, true, 0, 0.0, 0.0, per_joint, moved, redundant, nothing, 0.0,
+            "Dragged body is not joint-constrained.", (time_ns() - t_start) * 1e-9, trace, poses,
+        )
+    end
+
+    plan = comps[plan_idx]
+    if plan.n_residual_rows == 0 || isempty(plan.movable_body_ids)
+        trace.joint_feasible = true
+        return SolveResultJL(
+            true, true, true, 0, 0.0, 0.0, per_joint, moved, redundant, nothing, 0.0,
+            "Dragged body is not joint-constrained.", (time_ns() - t_start) * 1e-9, trace, poses,
         )
     end
 
     r = _solve_plan!(
-        model, ws, plan, trace;
+        model, ws, plan, trace, per_joint;
         max_iters=max_iters, tol=tol, joint_weight=joint_weight,
-        pin_body_id=dragged_body_id, pin_target_o=target_o, pin_target_R=target_R,
+        has_pin=true, pin_body_id=dragged_body_id, pin_target_o=target_o, pin_target_R=target_R,
         pin_weight=pin_weight, pin_orientation=pin_orientation, use_sparse=use_sparse,
     )
 
-    redundant = String[]
     dof::Union{Nothing,Int} = nothing
     if r.finite && analyze
-        redundant, dof = _analyze_plan(model, ws, plan, diagnostics_tol, trace)
+        dof = _analyze_plan!(redundant, model, ws, plan, diagnostics_tol, trace)
     end
 
     if !r.finite
         return SolveResultJL(
             false, false, false, r.iterations, r.final_residual_norm, r.max_residual,
-            r.per_joint_residual, Int[], String[], nothing, nothing,
-            "Numerical failure", (time_ns() - t_start) * 1e-9, trace,
-            Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}(),
+            per_joint, moved, redundant, nothing, nothing,
+            "Numerical failure", (time_ns() - t_start) * 1e-9, trace, poses,
         )
     end
 
+    append!(moved, plan.movable_body_ids)
     feasible = r.max_residual < tol
     trace.joint_feasible = feasible
     msg = r.converged ? "Converged" : "Did not fully converge"
-    poses = _collect_poses(model, ws, r.moved_bodies)
+    _collect_poses!(poses, model, ws, moved)
 
+    target_err::Union{Nothing,Float64} = r.has_pin_error ? r.pin_error : nothing
     return SolveResultJL(
         r.converged, true, feasible, r.iterations, r.final_residual_norm, r.max_residual,
-        r.per_joint_residual, r.moved_bodies, redundant, dof, r.pin_error, msg,
+        per_joint, moved, redundant, dof, target_err, msg,
         (time_ns() - t_start) * 1e-9, trace, poses,
     )
 end
@@ -1166,18 +1417,26 @@ function diagnose_model!(
     trace_enabled::Bool=false,
 )::SolveResultJL
     t_start = time_ns()
-    trace = PhaseTraceJL(trace_enabled)
+    trace = _reset_trace!(ws.trace, trace_enabled)
+    per_joint = ws.per_joint_residual
+    moved = ws.moved_bodies
+    redundant = ws.redundant_joints
+    poses = ws.poses
+    empty!(per_joint)
+    empty!(moved)
+    empty!(redundant)
+    empty!(poses)
+
     if model.n_joints == 0
         trace.joint_feasible = true
         return SolveResultJL(
-            true, true, true, 0, 0.0, 0.0, Dict{String,Float64}(), Int[], String[], 0, nothing,
-            "No joints to analyze.", (time_ns() - t_start) * 1e-9, trace,
-            Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}(),
+            true, true, true, 0, 0.0, 0.0, per_joint, moved, redundant, 0, nothing,
+            "No joints to analyze.", (time_ns() - t_start) * 1e-9, trace, poses,
         )
     end
 
     plan = model.analysis_plan
-    norms = _joint_norms(model, ws, plan)
+    _joint_norms!(per_joint, model, ws, plan)
     n_j = plan.n_residual_rows
     s2 = 0.0
     mx = 0.0
@@ -1191,15 +1450,14 @@ function diagnose_model!(
     end
     jnorm = n_j > 0 ? sqrt(s2) : 0.0
     jmax = n_j > 0 ? mx : 0.0
-    redundant, dof = _analyze_plan(model, ws, plan, diagnostics_tol, trace)
+    dof = _analyze_plan!(redundant, model, ws, plan, diagnostics_tol, trace)
     finite = _poses_finite(ws, model.body_ids, model)
     conv = finite && (jmax < tol)
     trace.joint_feasible = conv
 
     return SolveResultJL(
-        conv, finite, conv, 0, jnorm, jmax, norms, Int[], redundant, dof, nothing,
-        finite ? "Diagnostics" : "Numerical failure", (time_ns() - t_start) * 1e-9, trace,
-        Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64}}}(),
+        conv, finite, conv, 0, jnorm, jmax, per_joint, moved, redundant, dof, nothing,
+        finite ? "Diagnostics" : "Numerical failure", (time_ns() - t_start) * 1e-9, trace, poses,
     )
 end
 

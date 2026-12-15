@@ -22,13 +22,13 @@ Pure, allocation-free, and ForwardDiff-compatible.
 @inline function joint_residual_delta(
     jt::Int32,
     p1::SVector{3,Float64},
-    R1_body::SMatrix{3,3,Float64},
+    R1_body::SMatrix{3,3,Float64,9},
     p2::SVector{3,Float64},
-    R2_body::SMatrix{3,3,Float64},
+    R2_body::SMatrix{3,3,Float64,9},
     m1_o::SVector{3,Float64},
-    m1_R::SMatrix{3,3,Float64},
+    m1_R::SMatrix{3,3,Float64,9},
     m2_o::SVector{3,Float64},
-    m2_R::SMatrix{3,3,Float64},
+    m2_R::SMatrix{3,3,Float64,9},
     axis::SVector{3,Float64},
     delta::SVector{12,T},
 )::SVector{6,T} where {T<:Real}
@@ -80,13 +80,13 @@ end
 @inline function evaluate_joint_residual(
     jt::Int32,
     p1::SVector{3,Float64},
-    R1_body::SMatrix{3,3,Float64},
+    R1_body::SMatrix{3,3,Float64,9},
     p2::SVector{3,Float64},
-    R2_body::SMatrix{3,3,Float64},
+    R2_body::SMatrix{3,3,Float64,9},
     m1_o::SVector{3,Float64},
-    m1_R::SMatrix{3,3,Float64},
+    m1_R::SMatrix{3,3,Float64,9},
     m2_o::SVector{3,Float64},
-    m2_R::SMatrix{3,3,Float64},
+    m2_R::SMatrix{3,3,Float64,9},
     axis::SVector{3,Float64},
 )::SVector{6,Float64}
     return joint_residual_delta(
@@ -103,15 +103,15 @@ Zero heap allocations via StaticArrays.
 @inline function evaluate_joint_ad(
     jt::Int32,
     p1::SVector{3,Float64},
-    R1_body::SMatrix{3,3,Float64},
+    R1_body::SMatrix{3,3,Float64,9},
     p2::SVector{3,Float64},
-    R2_body::SMatrix{3,3,Float64},
+    R2_body::SMatrix{3,3,Float64,9},
     m1_o::SVector{3,Float64},
-    m1_R::SMatrix{3,3,Float64},
+    m1_R::SMatrix{3,3,Float64,9},
     m2_o::SVector{3,Float64},
-    m2_R::SMatrix{3,3,Float64},
+    m2_R::SMatrix{3,3,Float64,9},
     axis::SVector{3,Float64},
-)::Tuple{SVector{6,Float64},SMatrix{6,6,Float64},SMatrix{6,6,Float64}}
+)::Tuple{SVector{6,Float64},SMatrix{6,6,Float64,36},SMatrix{6,6,Float64,36}}
     z12 = zero(SVector{12,Float64})
     res = joint_residual_delta(jt, p1, R1_body, p2, R2_body, m1_o, m1_R, m2_o, m2_R, axis, z12)
     J12 = ForwardDiff.jacobian(

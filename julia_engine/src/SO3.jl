@@ -37,7 +37,7 @@ end
 end
 
 """AD-safe logarithm map log(R) -> SVector{3} in so(3)."""
-@inline function log_so3(R::SMatrix{3,3,T}) where {T<:Real}
+@inline function log_so3(R::SMatrix{3,3,T,9}) where {T<:Real}
     vee = SVector{3,T}(
         R[3, 2] - R[2, 3],
         R[1, 3] - R[3, 1],
@@ -80,7 +80,7 @@ end
 """Apply left/world-frame SE(3) increment: p' = p + dp, R' = exp([dw]_x) * R."""
 @inline function apply_increment(
     p::SVector{3,T1},
-    R::SMatrix{3,3,T1},
+    R::SMatrix{3,3,T1,9},
     dp::SVector{3,T2},
     dw::SVector{3,T2},
 ) where {T1<:Real,T2<:Real}
@@ -88,14 +88,14 @@ end
 end
 
 """Project a 3x3 matrix onto the nearest proper rotation matrix in SO(3) via SVD."""
-@inline function project_to_so3(R::SMatrix{3,3,Float64})::SMatrix{3,3,Float64}
+@inline function project_to_so3(R::SMatrix{3,3,Float64,9})::SMatrix{3,3,Float64,9}
     F = svd(R)
     Q = F.U * F.Vt
     if det(Q) < 0.0
         D = @SMatrix [1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 -1.0]
         Q = F.U * D * F.Vt
     end
-    return SMatrix{3,3,Float64}(Q)
+    return SMatrix{3,3,Float64,9}(Q)
 end
 
 end # module SO3

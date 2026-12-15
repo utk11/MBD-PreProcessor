@@ -30,7 +30,7 @@ BLAS.set_num_threads(1)
     return SVector{3,Float64}(Float64(v[1]), Float64(v[2]), Float64(v[3]))
 end
 
-@inline function _to_sm3(m)::SMatrix{3,3,Float64}
+@inline function _to_sm3(m)::SMatrix{3,3,Float64,9}
     # Input JSON matrix is row-major [[r11,r12,r13],[r21,r22,r23],[r31,r32,r33]]
     r1, r2, r3 = m[1], m[2], m[3]
     return @SMatrix [
@@ -40,7 +40,7 @@ end
     ]
 end
 
-@inline function _sm3_to_rows(R::SMatrix{3,3,Float64})
+@inline function _sm3_to_rows(R::SMatrix{3,3,Float64,9})
     return [
         [R[1, 1], R[1, 2], R[1, 3]],
         [R[2, 1], R[2, 2], R[2, 3]],
