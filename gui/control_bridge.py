@@ -18,6 +18,7 @@ from core.geometry_utils import GeometryUtils
 from core.joint_factory import make_joint
 from core.project_store import read_project, resolve_step_file, save_project
 from core.transforms import body_world_pose
+from gui.dynamics_player import DynamicsPlayer
 
 
 def json_safe(value):
@@ -51,8 +52,10 @@ class ApplicationControlBridge(QObject):
         window.controller.trace_enabled = True
         window.controller.scheduler.report_processed.connect(self._solve_finished)
         window.load_finished.connect(self._load_finished)
+        self.dynamics = DynamicsPlayer(window)
 
     def close(self):
+        self.dynamics.stop()
         self.server.close()
         for socket in list(self.connections):
             socket.abort()
@@ -90,6 +93,8 @@ class ApplicationControlBridge(QObject):
         queue = w.controller.scheduler.queue
         if w._load_workers or queue.active is not None or queue.pending is not None or w._dragging_body_ref is not None:
             raise ValueError("Application is busy. Check get_state/get_operation before retrying.")
+        if self.dynamics.running:
+            raise ValueError("Dynamics is running. Call dynamics_stop first.")
 
     def _body(self, body_id):
         body = self.window.document.body_by_id(int(body_id))
@@ -306,7 +311,30 @@ class ApplicationControlBridge(QObject):
                 Path(path).unlink(missing_ok=True)
                 raise RuntimeError("Viewer capture failed.")
             return {"path": path}
+        if command == "dynamics_status":
+            return json_safe(self.dynamics.summary(
+                include_history=bool(arguments.get("include_history", False)),
+                max_points=int(arguments.get("max_points", 400))))
+        if command == "dynamics_stop":
+            self.dynamics.stop()
+            return json_safe(self.dynamics.summary())
+        if command == "dynamics_reset":
+            self.dynamics.stop()
+            return {"reset_body_ids": self.dynamics.reset()}
         self._idle()
+        if command == "dynamics_start":
+            gravity = arguments.get("gravity", [0.0, 0.0, -9.81])
+            duration = arguments.get("duration_s")
+            return json_safe(self.dynamics.start(
+                gravity=gravity,
+                dt=float(arguments.get("dt", 1e-3)),
+                rate=float(arguments.get("rate", 1.0)),
+                frame_ms=int(arguments.get("frame_ms", 16)),
+                duration_s=None if duration is None else float(duration),
+                linear_solver=str(arguments.get("linear_solver", "sparse")),
+                damping=float(arguments.get("damping", 0.0)),
+                include_loads=bool(arguments.get("include_loads", True)),
+            ))
         if command in ("load_step", "load_project"):
             path = Path(arguments["path"]).expanduser().resolve(strict=True)
             project = read_project(str(path)) if command == "load_project" else None

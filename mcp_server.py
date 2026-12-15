@@ -46,7 +46,7 @@ def build_server(socket_name="mbd-preprocessor"):
 
     @server.tool(annotations=edit)
     def solve_assembly() -> dict:
-        """Run the existing JAX assembly solver. Poll the operation ID; no GUI dialog is opened."""
+        """Run the assembly solver. Poll the operation ID; no GUI dialog is opened."""
         return call("solve_assembly")
 
     @server.tool(annotations=edit)
@@ -63,6 +63,29 @@ def build_server(socket_name="mbd-preprocessor"):
     def set_body_visibility(body_id: int, visible: bool) -> dict:
         """Show or hide a body in the current document and viewer."""
         return call("set_body_visibility", body_id=body_id, visible=visible)
+
+    @server.tool(annotations=edit)
+    def dynamics_start(gravity: list[float] | None = None, dt: float = 1e-3, rate: float = 1.0,
+                       frame_ms: int = 16, duration_s: float | None = None,
+                       linear_solver: str = "sparse", damping: float = 0.0) -> dict:
+        """Start real-time forward dynamics from the current poses (bodies start at rest). rate scales sim speed."""
+        return call("dynamics_start", gravity=gravity or [0.0, 0.0, -9.81], dt=dt, rate=rate,
+                    frame_ms=frame_ms, duration_s=duration_s, linear_solver=linear_solver, damping=damping)
+
+    @server.tool(annotations=read)
+    def dynamics_status(include_history: bool = False, max_points: int = 400) -> dict:
+        """Simulation time, energy drift, constraint drift and per-frame timing of the running dynamics."""
+        return call("dynamics_status", include_history=include_history, max_points=max_points)
+
+    @server.tool(annotations=edit)
+    def dynamics_stop() -> dict:
+        """Pause dynamics; bodies stay where they are."""
+        return call("dynamics_stop")
+
+    @server.tool(annotations=edit)
+    def dynamics_reset() -> dict:
+        """Stop dynamics and restore the poses from the last dynamics_start."""
+        return call("dynamics_reset")
 
     @server.tool(annotations=read)
     def get_body_features(body_id: int) -> dict:

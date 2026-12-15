@@ -22,6 +22,8 @@ include(joinpath(@__DIR__, "LinearSolvers.jl"))
 using .LinearSolvers
 include(joinpath(@__DIR__, "Engine.jl"))
 using .Engine
+include(joinpath(@__DIR__, "Dynamics.jl"))
+using .Dynamics
 
 # Keep BLAS single-threaded for predictable low-latency interactive solves
 BLAS.set_num_threads(1)
@@ -166,6 +168,141 @@ function _serialize_result(res::SolveResultJL)
     )
 end
 
+mutable struct DynServerSession
+    dyn::DynamicsWorkspaceJL
+    origin::Vector{SVector{3,Float64}}
+    rotation::Vector{SMatrix{3,3,Float64,9}}
+    linear_solver::String
+end
+
+function _serialize_dyn_poses_vels(
+    origin::Vector{SVector{3,Float64}},
+    rotation::Vector{SMatrix{3,3,Float64,9}},
+    dyn::DynamicsWorkspaceJL,
+)
+    poses_out = Dict{String,Any}()
+    vels_out = Dict{String,Any}()
+    slots = dyn.all_movable_slots
+    bids = dyn.all_movable_body_ids
+    for i in eachindex(slots)
+        s = slots[i]
+        bid = string(bids[i])
+        p = origin[s]
+        R = rotation[s]
+        v = dyn.state.v[s]
+        w = dyn.state.omega[s]
+        poses_out[bid] = [[p[1], p[2], p[3]], _sm3_to_rows(R)]
+        vels_out[bid] = [[v[1], v[2], v[3]], [w[1], w[2], w[3]]]
+    end
+    return poses_out, vels_out
+end
+
+function _serialize_dyn_result(res::DynamicsResultJL)
+    poses_out = Dict{String,Any}()
+    for (bid, (p, R)) in res.poses
+        poses_out[string(bid)] = [[p[1], p[2], p[3]], _sm3_to_rows(R)]
+    end
+    vels_out = Dict{String,Any}()
+    for (bid, (v, w)) in res.velocities
+        vels_out[string(bid)] = [[v[1], v[2], v[3]], [w[1], w[2], w[3]]]
+    end
+    return Dict{String,Any}(
+        "finite" => res.finite,
+        "failed" => res.failed,
+        "failure_reason" => res.failure_reason,
+        "t" => _safe_float(res.t),
+        "steps" => res.steps,
+        "kinetic_energy" => _safe_float(res.kinetic_energy),
+        "potential_energy" => _safe_float(res.potential_energy),
+        "external_work" => _safe_float(res.external_work),
+        "max_pos_drift_before" => _safe_float(res.max_pos_drift_before),
+        "max_pos_drift_after" => _safe_float(res.max_pos_drift_after),
+        "max_vel_drift_before" => _safe_float(res.max_vel_drift_before),
+        "max_vel_drift_after" => _safe_float(res.max_vel_drift_after),
+        "stab_iters" => res.stab_iters,
+        "linear_solves" => res.linear_solves,
+        "linear_failures" => res.linear_failures,
+        "linear_solver" => res.linear_solver,
+        "wall_s" => res.wall_s,
+        "phases_s" => copy(res.phases_s),
+        "poses" => poses_out,
+        "velocities" => vels_out,
+    )
+end
+
+function _parse_dyn_init(model::PreparedModelJL, ws::WorkspaceJL, req)::DynServerSession
+    _load_poses!(model, ws, req)
+    n_slots = model.n_slots
+    mass = zeros(Float64, n_slots)
+    I3 = SMatrix{3,3,Float64,9}(I)
+    I_body = fill(I3, n_slots)
+
+    masses_dict = get(req, "masses", Dict{String,Any}())
+    inertias_dict = get(req, "inertias", Dict{String,Any}())
+    for bid in model.body_ids
+        s = model.slot_of[bid]
+        key = string(bid)
+        if haskey(masses_dict, key)
+            mass[s] = Float64(masses_dict[key])
+        end
+        if haskey(inertias_dict, key)
+            I_body[s] = _to_sm3(inertias_dict[key])
+        end
+    end
+
+    g_raw = get(req, "gravity", nothing)
+    gravity = g_raw === nothing ? SVector(0.0, 0.0, -9.81) : _to_sv3(g_raw)
+
+    forces = ExternalForceJL[]
+    for f in get(req, "forces", Any[])
+        bid = Int(f["body_id"])
+        haskey(model.slot_of, bid) || continue
+        s = model.slot_of[bid]
+        fvec = _to_sv3(f["force"])
+        lpt = haskey(f, "local_point") ? _to_sv3(f["local_point"]) : zero(SVector{3,Float64})
+        push!(forces, ExternalForceJL(s, fvec, lpt))
+    end
+
+    torques = ExternalTorqueJL[]
+    for tq in get(req, "torques", Any[])
+        bid = Int(tq["body_id"])
+        haskey(model.slot_of, bid) || continue
+        s = model.slot_of[bid]
+        tvec = _to_sv3(tq["torque"])
+        push!(torques, ExternalTorqueJL(s, tvec))
+    end
+
+    params = make_dynamics_params(
+        model, mass, I_body;
+        gravity=gravity,
+        forces=forces,
+        torques=torques,
+        linear_damping=Float64(get(req, "linear_damping", 0.0)),
+        angular_damping=Float64(get(req, "angular_damping", 0.0)),
+        eps=Float64(get(req, "eps", 1e-10)),
+        tol=Float64(get(req, "tol", 1e-10)),
+        max_stab_iters=Int(get(req, "max_stab_iters", 5)),
+    )
+
+    state = make_dynamics_state(n_slots; t=Float64(get(req, "t", 0.0)))
+    vels_dict = get(req, "velocities", nothing)
+    if vels_dict !== nothing
+        for bid in model.body_ids
+            s = model.slot_of[bid]
+            key = string(bid)
+            if haskey(vels_dict, key) && params.inv_mass[s] > 0.0
+                pair = vels_dict[key]
+                state.v[s] = _to_sv3(pair[1])
+                state.omega[s] = _to_sv3(pair[2])
+            end
+        end
+    end
+
+    dyn = make_dynamics(model, params; state=state)
+    solver = String(get(req, "linear_solver", "dense"))
+    return DynServerSession(dyn, copy(ws.origin), copy(ws.rotation), solver)
+end
+
 """Compile all solver kernels once at startup (independent of model size)."""
 function _startup_warmup()
     I3 = SMatrix{3,3,Float64}(I)
@@ -188,6 +325,26 @@ function _startup_warmup()
         solve_drag!(model, ws, 1, SVector(0.45, 0.2, 0.0), I3; max_iters=3, tol=1e-6, linear_solver=solver, trace_enabled=true)
     end
     diagnose_model!(model, ws; trace_enabled=true)
+
+    # Warm up forward dynamics kernels (both dense and sparse, multi-step factor reuse)
+    dyn_params = make_dynamics_params(
+        model,
+        [0.0, 1.0],
+        [I3, SMatrix{3,3,Float64,9}(Diagonal(SVector(0.1, 0.1, 0.1)))];
+        gravity=SVector(0.0, -9.81, 0.0),
+    )
+    dyn_ws = make_dynamics(model, dyn_params)
+    for solver in ("dense", "sparse")
+        ws.origin[1] = zero(SVector{3,Float64})
+        ws.rotation[1] = I3
+        ws.origin[2] = SVector(0.5, 0.0, 0.0)
+        ws.rotation[2] = I3
+        dyn_ws.state.v .= Ref(zero(SVector{3,Float64}))
+        dyn_ws.state.omega .= Ref(zero(SVector{3,Float64}))
+        dyn_ws.state.t = 0.0
+        step_dynamics!(model, ws, dyn_ws, 1e-3, 2; linear_solver=solver, trace_enabled=true)
+        step_dynamics!(model, ws, dyn_ws, 1e-3, 2; linear_solver=solver, trace_enabled=false)
+    end
 end
 
 function run_server()
@@ -203,6 +360,7 @@ function run_server()
     flush(PROTO_OUT)
 
     sessions = Dict{String,Tuple{PreparedModelJL,WorkspaceJL}}()
+    dyn_sessions = Dict{String,DynServerSession}()
 
     for line in eachline(stdin)
         isempty(strip(line)) && continue
@@ -220,10 +378,12 @@ function run_server()
                 model = _parse_model(req["model"])
                 ws = make_workspace(model)
                 sessions[sid] = (model, ws)
+                delete!(dyn_sessions, sid)
                 Dict("ok" => true, "result" => Dict("n_slots" => model.n_slots, "n_joints" => model.n_joints))
             elseif cmd == "release"
                 sid = String(get(req, "session_id", "default"))
                 delete!(sessions, sid)
+                delete!(dyn_sessions, sid)
                 Dict("ok" => true, "result" => Dict("released" => true))
             elseif cmd == "solve_assembly"
                 sid = String(get(req, "session_id", "default"))
@@ -271,6 +431,172 @@ function run_server()
                     trace_enabled=Bool(get(req, "trace", false)),
                 )
                 Dict("ok" => true, "result" => _serialize_result(res))
+            elseif cmd == "dyn_init"
+                sid = String(get(req, "session_id", "default"))
+                model, ws = sessions[sid]
+                ds = _parse_dyn_init(model, ws, req)
+                dyn_sessions[sid] = ds
+                ke, pe = compute_energies(ws, ds.dyn)
+                poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.rotation, ds.dyn)
+                Dict("ok" => true, "result" => Dict{String,Any}(
+                    "initialized" => true,
+                    "t" => ds.dyn.state.t,
+                    "kinetic_energy" => _safe_float(ke),
+                    "potential_energy" => _safe_float(pe),
+                    "external_work" => _safe_float(ds.dyn.state.external_work),
+                    "n_movable" => length(ds.dyn.all_movable_slots),
+                    "poses" => poses_out,
+                    "velocities" => vels_out,
+                ))
+            elseif cmd == "dyn_step"
+                sid = String(get(req, "session_id", "default"))
+                model, ws = sessions[sid]
+                ds = dyn_sessions[sid]
+                copyto!(ws.origin, ds.origin)
+                copyto!(ws.rotation, ds.rotation)
+                h = Float64(req["h"])
+                nsteps = Int(get(req, "nsteps", 1))
+                ret_every_raw = get(req, "return_every", nothing)
+                ret_every = ret_every_raw === nothing ? 0 : Int(ret_every_raw)
+                solver = String(get(req, "linear_solver", ds.linear_solver))
+                trace_on = Bool(get(req, "trace", false))
+
+                if ret_every > 0 && ret_every < nsteps
+                    t_wall0 = time_ns()
+                    traj = Vector{Dict{String,Any}}()
+                    rem = nsteps
+                    total_steps = 0
+                    total_stab = 0
+                    total_lsolves = 0
+                    total_lfails = 0
+                    max_pb = 0.0; max_pa = 0.0
+                    max_vb = 0.0; max_va = 0.0
+                    phases_acc = Dict{String,Float64}(
+                        "unconstrained" => 0.0, "vel_project" => 0.0,
+                        "integrate" => 0.0, "pos_stabilize" => 0.0, "vel_reproject" => 0.0,
+                    )
+                    last_res = nothing
+                    while rem > 0
+                        chunk = min(ret_every, rem)
+                        r = step_dynamics!(model, ws, ds.dyn, h, chunk; linear_solver=solver, trace_enabled=trace_on)
+                        last_res = r
+                        total_steps += r.steps
+                        total_stab += r.stab_iters
+                        total_lsolves += r.linear_solves
+                        total_lfails += r.linear_failures
+                        max_pb = max(max_pb, r.max_pos_drift_before)
+                        max_pa = max(max_pa, r.max_pos_drift_after)
+                        max_vb = max(max_vb, r.max_vel_drift_before)
+                        max_va = max(max_va, r.max_vel_drift_after)
+                        for (pk, pv) in r.phases_s
+                            phases_acc[pk] = get(phases_acc, pk, 0.0) + pv
+                        end
+                        p_snap, v_snap = _serialize_dyn_poses_vels(ws.origin, ws.rotation, ds.dyn)
+                        push!(traj, Dict{String,Any}(
+                            "t" => _safe_float(r.t),
+                            "kinetic_energy" => _safe_float(r.kinetic_energy),
+                            "potential_energy" => _safe_float(r.potential_energy),
+                            "external_work" => _safe_float(r.external_work),
+                            "max_pos_drift_after" => _safe_float(r.max_pos_drift_after),
+                            "max_vel_drift_after" => _safe_float(r.max_vel_drift_after),
+                            "poses" => p_snap,
+                            "velocities" => v_snap,
+                        ))
+                        rem -= chunk
+                        r.failed && break
+                    end
+                    copyto!(ds.origin, ws.origin)
+                    copyto!(ds.rotation, ws.rotation)
+                    out = _serialize_dyn_result(last_res::DynamicsResultJL)
+                    out["steps"] = total_steps
+                    out["stab_iters"] = total_stab
+                    out["linear_solves"] = total_lsolves
+                    out["linear_failures"] = total_lfails
+                    out["max_pos_drift_before"] = _safe_float(max_pb)
+                    out["max_pos_drift_after"] = _safe_float(max_pa)
+                    out["max_vel_drift_before"] = _safe_float(max_vb)
+                    out["max_vel_drift_after"] = _safe_float(max_va)
+                    out["phases_s"] = phases_acc
+                    out["wall_s"] = (time_ns() - t_wall0) * 1e-9
+                    out["trajectory"] = traj
+                    Dict("ok" => true, "result" => out)
+                else
+                    res = step_dynamics!(model, ws, ds.dyn, h, nsteps; linear_solver=solver, trace_enabled=trace_on)
+                    copyto!(ds.origin, ws.origin)
+                    copyto!(ds.rotation, ws.rotation)
+                    Dict("ok" => true, "result" => _serialize_dyn_result(res))
+                end
+            elseif cmd == "dyn_get_state"
+                sid = String(get(req, "session_id", "default"))
+                model, ws = sessions[sid]
+                ds = dyn_sessions[sid]
+                copyto!(ws.origin, ds.origin)
+                copyto!(ws.rotation, ds.rotation)
+                ke, pe = compute_energies(ws, ds.dyn)
+                poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.rotation, ds.dyn)
+                Dict("ok" => true, "result" => Dict{String,Any}(
+                    "t" => _safe_float(ds.dyn.state.t),
+                    "external_work" => _safe_float(ds.dyn.state.external_work),
+                    "kinetic_energy" => _safe_float(ke),
+                    "potential_energy" => _safe_float(pe),
+                    "poses" => poses_out,
+                    "velocities" => vels_out,
+                ))
+            elseif cmd == "dyn_set_state"
+                sid = String(get(req, "session_id", "default"))
+                model, ws = sessions[sid]
+                ds = dyn_sessions[sid]
+                if haskey(req, "ground_pose") && req["ground_pose"] !== nothing
+                    gp = req["ground_pose"]
+                    ds.origin[1] = _to_sv3(gp[1])
+                    ds.rotation[1] = _to_sm3(gp[2])
+                end
+                if haskey(req, "poses") && req["poses"] !== nothing
+                    poses_dict = req["poses"]
+                    for bid in model.body_ids
+                        s = model.slot_of[bid]
+                        key = string(bid)
+                        if haskey(poses_dict, key)
+                            pair = poses_dict[key]
+                            ds.origin[s] = _to_sv3(pair[1])
+                            ds.rotation[s] = _to_sm3(pair[2])
+                        end
+                    end
+                end
+                if haskey(req, "velocities") && req["velocities"] !== nothing
+                    vels_dict = req["velocities"]
+                    for bid in model.body_ids
+                        s = model.slot_of[bid]
+                        key = string(bid)
+                        if haskey(vels_dict, key) && ds.dyn.params.inv_mass[s] > 0.0
+                            pair = vels_dict[key]
+                            ds.dyn.state.v[s] = _to_sv3(pair[1])
+                            ds.dyn.state.omega[s] = _to_sv3(pair[2])
+                        end
+                    end
+                end
+                if haskey(req, "t") && req["t"] !== nothing
+                    ds.dyn.state.t = Float64(req["t"])
+                end
+                if haskey(req, "external_work") && req["external_work"] !== nothing
+                    ds.dyn.state.external_work = Float64(req["external_work"])
+                end
+                copyto!(ws.origin, ds.origin)
+                copyto!(ws.rotation, ds.rotation)
+                ke, pe = compute_energies(ws, ds.dyn)
+                poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.rotation, ds.dyn)
+                Dict("ok" => true, "result" => Dict{String,Any}(
+                    "t" => _safe_float(ds.dyn.state.t),
+                    "external_work" => _safe_float(ds.dyn.state.external_work),
+                    "kinetic_energy" => _safe_float(ke),
+                    "potential_energy" => _safe_float(pe),
+                    "poses" => poses_out,
+                    "velocities" => vels_out,
+                ))
+            elseif cmd == "dyn_release"
+                sid = String(get(req, "session_id", "default"))
+                delete!(dyn_sessions, sid)
+                Dict("ok" => true, "result" => Dict("released" => true))
             else
                 Dict("ok" => false, "error" => "Unknown command: $cmd")
             end

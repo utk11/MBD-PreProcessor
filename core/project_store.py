@@ -241,6 +241,8 @@ def build_payload(document, project_path: str, step_file: str) -> dict:
             "visible": bool(body.visible),
             "contact_enabled": bool(body.contact_enabled),
         }
+        if getattr(body, "density", None) is not None:
+            entry["density"] = float(body.density)
         if document.state is not None:
             pose = document.state.get_body_pose(body.id)
             if pose is not None:
@@ -325,6 +327,8 @@ def apply_project(document, loaded: LoadedProject) -> List[str]:
                 continue
             body.visible = bool(entry.get("visible", True))
             body.contact_enabled = bool(entry.get("contact_enabled", True))
+            density = entry.get("density")
+            body.density = None if density is None else float(density)
             reference = entry.get("reference_frame")
             if reference is not None and body.local_frame is not None:
                 body.local_frame.origin = np.array(reference["origin"], dtype=float)
@@ -503,6 +507,13 @@ def _validate_collections(data: dict, schema: int) -> None:
                 _require_pose(entry["pose"], f"body {entry['id']} pose")
             if "reference_frame" in entry and entry["reference_frame"] is not None:
                 _require_pose(entry["reference_frame"], f"body {entry['id']} reference frame")
+            if "density" in entry and entry["density"] is not None:
+                try:
+                    dval = float(entry["density"])
+                except (ValueError, TypeError) as exc:
+                    raise ProjectValidationError(f"Body {entry['id']} density must be numeric.") from exc
+                if not np.isfinite(dval) or dval <= 0.0:
+                    raise ProjectValidationError(f"Body {entry['id']} density must be positive and finite.")
         for entry in data.get("forces", []):
             _require_load(entry, "force")
         for entry in data.get("torques", []):
