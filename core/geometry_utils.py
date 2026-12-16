@@ -4,6 +4,7 @@ Increment 14: Face Selection Mode
 Increment 27: Vertex Selection Mode
 """
 
+import logging
 from typing import Optional, Tuple, List
 import numpy as np
 from OCC.Core.TopoDS import TopoDS_Shape, TopoDS_Face, TopoDS_Edge, TopoDS_Vertex
@@ -16,6 +17,88 @@ from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.gp import gp_Pnt
 from OCC.Core.BRep import BRep_Tool
 from core.data_structures import Frame
+
+logger = logging.getLogger(__name__)
+
+
+def recognize_canonical_face(face: TopoDS_Face, unit_scale: float = 1.0):
+    """Identify analytical geometry of ``face`` even when stored as BSpline/Extrusion/Revolution.
+
+    Returns ``(kind, geom_obj, surf_adaptor)`` where ``kind`` is one of
+    ``"cylinder"``, ``"cone"``, ``"sphere"``, ``"torus"``, ``"plane"``, or ``"other"``.
+    ``geom_obj`` is the corresponding ``gp_Cylinder``/``gp_Cone``/``gp_Sphere``/``gp_Torus``/``gp_Pln``
+    (in model units, with face location applied), or ``None`` for ``"other"``.
+    """
+    from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
+    from OCC.Core.GeomAbs import (
+        GeomAbs_Cone,
+        GeomAbs_Cylinder,
+        GeomAbs_Plane,
+        GeomAbs_Sphere,
+        GeomAbs_Torus,
+    )
+
+    surf = BRepAdaptor_Surface(face, True)
+    stype = surf.GetType()
+    if stype == GeomAbs_Cylinder:
+        return "cylinder", surf.Cylinder(), surf
+    if stype == GeomAbs_Plane:
+        return "plane", surf.Plane(), surf
+    if stype == GeomAbs_Cone:
+        return "cone", surf.Cone(), surf
+    if stype == GeomAbs_Sphere:
+        return "sphere", surf.Sphere(), surf
+    if stype == GeomAbs_Torus:
+        return "torus", surf.Torus(), surf
+
+    # Canonical recognition for BSpline / SurfaceOfExtrusion / SurfaceOfRevolution / etc.
+    scale = float(unit_scale or 1.0)
+    tol = min(max(1e-5 / max(scale, 1e-9), 1e-5), 1e-2)
+    try:
+        from OCC.Core.ShapeAnalysis import ShapeAnalysis_CanonicalRecognition
+        from OCC.Core.gp import gp_Cone, gp_Cylinder, gp_Pln, gp_Sphere
+
+        rec = ShapeAnalysis_CanonicalRecognition(face)
+        cyl = gp_Cylinder()
+        if rec.IsCylinder(tol, cyl):
+            return "cylinder", cyl, surf
+        cone = gp_Cone()
+        if rec.IsCone(tol, cone):
+            return "cone", cone, surf
+        sph = gp_Sphere()
+        if rec.IsSphere(tol, sph):
+            return "sphere", sph, surf
+        pln = gp_Pln()
+        if rec.IsPlane(tol, pln):
+            return "plane", pln, surf
+    except ImportError:
+        try:
+            from OCC.Core.GeomConvert import GeomConvert_SurfToAnaSurf
+            from OCC.Core.Geom import (
+                Geom_ConicalSurface,
+                Geom_CylindricalSurface,
+                Geom_Plane,
+                Geom_SphericalSurface,
+            )
+
+            base_surf = BRep_Tool.Surface(face)
+            ana = GeomConvert_SurfToAnaSurf(base_surf).ConvertToAnalytical(tol)
+            if ana is not None:
+                trsf = face.Location().Transformation()
+                if isinstance(ana, Geom_CylindricalSurface):
+                    return "cylinder", ana.Cylinder().Transformed(trsf), surf
+                if isinstance(ana, Geom_ConicalSurface):
+                    return "cone", ana.Cone().Transformed(trsf), surf
+                if isinstance(ana, Geom_SphericalSurface):
+                    return "sphere", ana.Sphere().Transformed(trsf), surf
+                if isinstance(ana, Geom_Plane):
+                    return "plane", ana.Pln().Transformed(trsf), surf
+        except Exception as exc:
+            logger.warning("Canonical surface fallback failed: %s", exc)
+    except Exception as exc:
+        logger.warning("Canonical surface recognition failed: %s", exc)
+
+    return "other", None, surf
 
 
 class FaceProperties:
@@ -453,6 +536,8 @@ class GeometryUtils:
     def frame_from_face(face_props: FaceProperties, name: str = "Face Frame", unit_scale: float = 1.0) -> Frame:
         """
         Create a Frame whose origin is the face center and Z-axis is the face normal.
+        Cylinder/cone/torus faces: Z along the axis of revolution, origin on that axis.
+        Sphere faces: origin at the sphere center.
         X-axis is aligned as closely as possible to the Global X-axis (Projection strategy).
         
         Args:
@@ -460,11 +545,37 @@ class GeometryUtils:
             name: Name for the frame
             unit_scale: Scale factor to convert model units to meters (deprecated, used in properties)
         """
-        # Z-axis is the face normal
+        # Z-axis is the face normal, except for surfaces of revolution (see below)
         z_axis = np.array(face_props.normal, dtype=float)
         if np.linalg.norm(z_axis) < 1e-8:
             z_axis = np.array([0.0, 0.0, 1.0])
         z_axis = z_axis / np.linalg.norm(z_axis)
+        origin = np.array(face_props.center, dtype=float)  # Already scaled to meters in FaceProperties
+
+        # Cylinders, cones and tori: the joint-relevant direction is the axis of
+        # revolution, not the (radial) surface normal. Put Z on that axis and the
+        # origin on the axis line (projection of the face centroid). Spheres: origin
+        # at the sphere center. Axis sign is canonical (largest component positive)
+        # so mating pin/hole faces get parallel Z axes.
+        try:
+            scale = float(getattr(face_props, "unit_scale", 1.0) or 1.0)
+            kind, geom, _surf = recognize_canonical_face(face_props.face, unit_scale=scale)
+            ax = None
+            if kind in ("cylinder", "cone", "torus") and geom is not None:
+                ax = geom.Axis()
+            if ax is not None:
+                d = np.array([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()], dtype=float)
+                d = d / np.linalg.norm(d)
+                if d[int(np.argmax(np.abs(d)))] < 0.0:
+                    d = -d
+                loc = np.array([ax.Location().X(), ax.Location().Y(), ax.Location().Z()], dtype=float) * scale
+                z_axis = d
+                origin = loc + float(np.dot(origin - loc, d)) * d
+            elif kind == "sphere" and geom is not None:
+                c = geom.Location()
+                origin = np.array([c.X(), c.Y(), c.Z()], dtype=float) * scale
+        except Exception as exc:
+            logger.warning("frame_from_face analytical surface lookup failed: %s", exc)
 
         # Strategy: Align Frame X with Global X as much as possible
         # Project Global X (1,0,0) onto the plane perpendicular to Normal
@@ -491,7 +602,6 @@ class GeometryUtils:
         y_axis = np.cross(z_axis, x_axis)
 
         rotation = np.column_stack((x_axis, y_axis, z_axis))
-        origin = np.array(face_props.center, dtype=float)  # Already scaled to meters in FaceProperties
 
         return Frame(origin=origin, rotation_matrix=rotation, name=name)
 

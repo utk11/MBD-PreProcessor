@@ -9,8 +9,8 @@ using Printf
 using Profile
 using StaticArrays
 
-include(joinpath(@__DIR__, "..", "src", "SO3.jl"))
-using .SO3
+include(joinpath(@__DIR__, "..", "src", "Quat.jl"))
+using .Quat
 include(joinpath(@__DIR__, "..", "src", "Constraints.jl"))
 using .Constraints
 include(joinpath(@__DIR__, "..", "src", "LinearSolvers.jl"))
@@ -125,7 +125,6 @@ function main()
     model = make_fourbar_chain_model(K)
     ws = make_workspace(model)
     drag_body = 3 * K
-    I3 = SMatrix{3,3,Float64}(I)
     th = 0.08 * sin(0.35)
     tgt = SVector(Float64(K) - 0.5 * sin(th), 0.5 * cos(th), 0.0)
 
@@ -164,14 +163,14 @@ function main()
                 # Drag
                 drag_fn = function ()
                     set_chain_pose!(ws, K, 0.0)
-                    return solve_drag!(model, ws, drag_body, tgt, I3;
+                    return solve_drag!(model, ws, drag_body, tgt, QUAT_ID;
                                        max_iters=12, tol=1e-6, pin_weight=1.0, pin_orientation=false,
                                        analyze=analyze, linear_solver=solver, trace_enabled=trace)
                 end
                 drag_fn(); drag_fn()
                 set_chain_pose!(ws, K, 0.0)
                 b_drag = @allocated begin
-                    res_ref[] = solve_drag!(model, ws, drag_body, tgt, I3;
+                    res_ref[] = solve_drag!(model, ws, drag_body, tgt, QUAT_ID;
                                             max_iters=12, tol=1e-6, pin_weight=1.0, pin_orientation=false,
                                             analyze=analyze, linear_solver=solver, trace_enabled=trace)
                 end
@@ -217,19 +216,19 @@ function main()
         else
             run_once = function ()
                 set_chain_pose!(ws, K, 0.0)
-                return solve_drag!(model, ws, drag_body, tgt, I3;
+                return solve_drag!(model, ws, drag_body, tgt, QUAT_ID;
                                    max_iters=12, tol=1e-6, pin_weight=1.0, pin_orientation=false,
                                    analyze=analyze, linear_solver=solver, trace_enabled=trace)
             end
             run_once(); run_once()
             Profile.Allocs.clear()
             set_chain_pose!(ws, K, 0.0)
-            b_exact = @allocated solve_drag!(model, ws, drag_body, tgt, I3;
+            b_exact = @allocated solve_drag!(model, ws, drag_body, tgt, QUAT_ID;
                                              max_iters=12, tol=1e-6, pin_weight=1.0, pin_orientation=false,
                                              analyze=analyze, linear_solver=solver, trace_enabled=trace)
             set_chain_pose!(ws, K, 0.0)
             Profile.Allocs.@profile sample_rate=1 begin
-                solve_drag!(model, ws, drag_body, tgt, I3;
+                solve_drag!(model, ws, drag_body, tgt, QUAT_ID;
                             max_iters=12, tol=1e-6, pin_weight=1.0, pin_orientation=false,
                             analyze=analyze, linear_solver=solver, trace_enabled=trace)
             end

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+import math
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -13,7 +14,26 @@ from core.transforms import attachment_world_frame
 
 
 AXES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
-AXIAL_JOINTS = (JointType.REVOLUTE, JointType.PRISMATIC, JointType.CYLINDRICAL)
+AXIAL_JOINTS = (JointType.REVOLUTE, JointType.PRISMATIC, JointType.CYLINDRICAL, JointType.PLANAR)
+
+_Z_SIGN_JOINTS = (
+    JointType.REVOLUTE,
+    JointType.CYLINDRICAL,
+    JointType.PRISMATIC,
+    JointType.FIXED,
+    JointType.PLANAR,
+)
+_X_REF_JOINTS = (
+    JointType.FIXED,
+    JointType.PRISMATIC,
+    JointType.REVOLUTE,
+    JointType.CYLINDRICAL,
+)
+_AXIAL_SHIFT_JOINTS = (
+    JointType.REVOLUTE,
+    JointType.FIXED,
+)
+_PARALLEL_COS_TOL = math.cos(math.radians(1.0))
 
 
 @dataclass(frozen=True)
@@ -94,12 +114,119 @@ def resolve_frame(option: JointFrameOption, owner_body, *, ground_pose=None) -> 
                  np.array(world.rotation_matrix, copy=True), option.name)
 
 
+def resolve_joint_markers(
+    joint_type: JointType,
+    world1: Frame,
+    world2: Frame,
+    *,
+    align: str = "auto",
+    tol: Optional[float] = None,
+    model_size: float = 1.0,
+) -> Tuple[Frame, Frame, List[Dict[str, Any]]]:
+    """Resolve creation-time marker pairing in world coordinates without mutating inputs.
+
+    Rules (applied only when ``align == "auto"``):
+    - **Z sign** (REVOLUTE, CYLINDRICAL, PRISMATIC, FIXED, PLANAR): if ``z1·z2 < 0``,
+      rotate marker 2 by 180° about its own X axis.
+    - **X reference** (FIXED, PRISMATIC, REVOLUTE, CYLINDRICAL): if ``z1`` and ``z2``
+      are parallel within 1°, rotate marker 2 about its Z so ``x2`` aligns with the
+      normalised projection of ``x1`` onto marker 2's XY plane.
+    - **Axial shift** (REVOLUTE, FIXED): if the two Z axes are collinear within
+      ``tol`` (default ``max(1e-5 m, 1e-3 * model_size)``), move marker 2's origin
+      along its own Z axis to the point nearest marker 1's origin.
+
+    Returns ``(resolved_world1, resolved_world2, adjustments)``.
+    """
+    align_key = str(align).strip().lower()
+    if align_key not in ("auto", "none"):
+        raise ValueError(f"Unsupported align mode {align!r}. Expected 'auto' or 'none'.")
+
+    w1 = Frame(
+        np.array(world1.origin, dtype=float, copy=True),
+        np.array(world1.rotation_matrix, dtype=float, copy=True),
+        world1.name,
+    )
+    w2 = Frame(
+        np.array(world2.origin, dtype=float, copy=True),
+        np.array(world2.rotation_matrix, dtype=float, copy=True),
+        world2.name,
+    )
+    adjustments: List[Dict[str, Any]] = []
+
+    if align_key == "none" or joint_type in (JointType.SPHERICAL, JointType.DISTANCE):
+        return w1, w2, adjustments
+
+    # 1. Z sign alignment
+    if joint_type in _Z_SIGN_JOINTS:
+        z1 = w1.rotation_matrix[:, 2]
+        z2 = w2.rotation_matrix[:, 2]
+        if float(np.dot(z1, z2)) < 0.0:
+            w2.rotation_matrix = w2.rotation_matrix @ np.diag([1.0, -1.0, -1.0])
+            adjustments.append({
+                "kind": "flip_z",
+                "detail": "Flipped body-2 frame Z 180° to match body-1 Z",
+                "amount": 180.0,
+            })
+
+    # Re-read Z axes after possible flip
+    z1 = w1.rotation_matrix[:, 2]
+    z2 = w2.rotation_matrix[:, 2]
+    z_dot = float(np.dot(z1, z2))
+    is_parallel = z_dot >= _PARALLEL_COS_TOL
+
+    # 2. X reference alignment (only when Z axes are parallel within 1 deg)
+    if joint_type in _X_REF_JOINTS and is_parallel:
+        x1 = w1.rotation_matrix[:, 0]
+        x2_old = w2.rotation_matrix[:, 0]
+        x_proj = x1 - float(np.dot(x1, z2)) * z2
+        n_proj = float(np.linalg.norm(x_proj))
+        if n_proj > 1e-9:
+            x2_new = x_proj / n_proj
+            y2_new = np.cross(z2, x2_new)
+            y2_norm = float(np.linalg.norm(y2_new))
+            if y2_norm > 1e-9:
+                y2_new = y2_new / y2_norm
+                cos_a = float(np.clip(np.dot(x2_old, x2_new), -1.0, 1.0))
+                sin_a = float(np.dot(z2, np.cross(x2_old, x2_new)))
+                angle_deg = math.degrees(math.atan2(sin_a, cos_a))
+                if abs(angle_deg) > 1e-3:
+                    w2.rotation_matrix = np.column_stack((x2_new, y2_new, z2))
+                    adjustments.append({
+                        "kind": "align_x",
+                        "detail": f"Aligned body-2 frame X by {angle_deg:+.1f}° about Z",
+                        "amount": float(angle_deg),
+                    })
+
+    # 3. Axial shift (REVOLUTE and FIXED only, when Z axes are collinear within tolerance)
+    if joint_type in _AXIAL_SHIFT_JOINTS and is_parallel:
+        ms = float(model_size) if (model_size is not None and math.isfinite(model_size) and model_size > 0.0) else 1.0
+        line_tol = float(tol) if tol is not None else max(1e-5, 1e-3 * ms)
+        diff = w1.origin - w2.origin
+        axial = float(np.dot(diff, z2))
+        perp = diff - axial * z2
+        perp_dist = float(np.linalg.norm(perp))
+        if perp_dist < line_tol and abs(axial) > 1e-7:
+            w2.origin = w2.origin + axial * z2
+            adjustments.append({
+                "kind": "axial_shift",
+                "detail": f"Shifted body-2 frame {abs(axial) * 1000.0:.2f} mm along axis",
+                "amount": float(axial),
+            })
+
+    return w1, w2, adjustments
+
+
 def make_joint(
     *, name: str, joint_type: JointType, body1_id: int, body2_id: int,
     frame1: JointFrameOption, frame2: JointFrameOption,
     body1=None, body2=None, pose1=None, pose2=None,
     axis1: str = "+Z", axis2: str = "+Z",
     flip1: bool = False, flip2: bool = False,
+    align: str = "auto",
+    length: Optional[float] = None,
+    offset: str = "coincident",
+    tol: Optional[float] = None,
+    model_size: float = 1.0,
 ) -> Joint:
     """Build a fully marked joint; no document mutation occurs on failure."""
     name = str(name).strip()
@@ -111,6 +238,9 @@ def make_joint(
         raise ValueError(f"Frame '{frame1.name}' does not belong to Body 1.")
     if int(frame2.owner_body_id) != int(body2_id):
         raise ValueError(f"Frame '{frame2.name}' does not belong to Body 2.")
+    offset_key = str(offset).strip().lower()
+    if offset_key not in ("coincident", "capture"):
+        raise ValueError(f"Unsupported offset mode {offset!r}. Expected 'coincident' or 'capture'.")
 
     world1 = resolve_frame(frame1, body1, ground_pose=pose1)
     world2 = resolve_frame(frame2, body2, ground_pose=pose2)
@@ -123,7 +253,31 @@ def make_joint(
     if flip2:
         world2.rotation_matrix = world2.rotation_matrix @ flip_rotation
 
-    joint = Joint(name, joint_type, int(body1_id), int(body2_id), world1, "+Z")
+    adjustments: List[Dict[str, Any]] = []
+    if joint_type == JointType.FIXED and offset_key == "capture":
+        world2 = Frame(
+            np.array(world1.origin, dtype=float, copy=True),
+            np.array(world1.rotation_matrix, dtype=float, copy=True),
+            world2.name,
+        )
+    else:
+        world1, world2, adjustments = resolve_joint_markers(
+            joint_type, world1, world2, align=align, tol=tol, model_size=model_size,
+        )
+
+    joint_length: Optional[float] = None
+    if joint_type == JointType.DISTANCE:
+        if length is None:
+            joint_length = float(np.linalg.norm(world2.origin - world1.origin))
+        else:
+            joint_length = float(length)
+        if not math.isfinite(joint_length) or joint_length <= 1e-9:
+            raise ValueError(
+                f"DISTANCE joint '{name}' requires length > 1e-9 m (got {joint_length}). "
+                "Use SPHERICAL for coincident points."
+            )
+
+    joint = Joint(name, joint_type, int(body1_id), int(body2_id), world1, "+Z", length=joint_length)
     local_pose1 = pose1 if pose1 is not None else _owner_pose(body1)
     local_pose2 = pose2 if pose2 is not None else _owner_pose(body2)
     joint.marker1 = capture_marker(world1, local_pose1[0], local_pose1[1])
@@ -136,6 +290,7 @@ def make_joint(
     joint.marker2_axis = axis2 if joint_type in AXIAL_JOINTS else None
     joint.marker1_flip = bool(flip1)
     joint.marker2_flip = bool(flip2)
+    joint.adjustments = adjustments
     return joint
 
 

@@ -227,7 +227,10 @@ def random_pose(rng, scale=0.5):
     axis = rng.normal(size=3)
     axis = axis / np.linalg.norm(axis)
     angle = float(rng.uniform(-1.5, 1.5))
-    from core.kinematics import markers as M
-    rotation = M.exp_so3(axis * angle)
+    c = np.cos(angle)
+    s = np.sin(angle)
+    ux, uy, uz = axis
+    K = np.array([[0.0, -uz, uy], [uz, 0.0, -ux], [-uy, ux, 0.0]])
+    rotation = np.eye(3) + s * K + (1.0 - c) * (K @ K)
     origin = rng.normal(scale=scale, size=3)
     return origin, rotation

@@ -34,12 +34,13 @@ def _ensure_pyside6_qt_plugins() -> None:
 
 _ensure_pyside6_qt_plugins()
 
+from collections import OrderedDict
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QToolButton, QMenu,
-    QFileDialog, QMenuBar, QMessageBox, QSplitter, QDialog, QLabel,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QToolButton, QMenu,
+    QFileDialog, QMenuBar, QMessageBox, QSplitter, QDialog, QLabel, QFrame, QPushButton,
 )
 from PySide6.QtCore import Qt, QTimer, QThread, Signal, QSettings
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from typing import List, Optional, Dict, Tuple
 import numpy as np
 
@@ -54,10 +55,18 @@ from core.step_parser import StepParser
 from core.data_structures import RigidBody, Frame, Joint, JointType, Force, Torque, MotorType, State, Pose
 from core.assembly_document import AssemblyDocument
 from core.force_elements import Bushing, SpringDamper, TorsionalSpringDamper
-from core.joint_factory import AXIAL_JOINTS, JointFrameOption, axis_alignment, make_joint
-from core.transforms import attachment_reference_frame, attachment_world_frame, body_world_frame
+from core.joint_factory import (
+    AXIAL_JOINTS, JointFrameOption, axis_alignment, make_joint, resolve_joint_markers,
+)
+from core.transforms import attachment_reference_frame, attachment_world_frame, body_world_frame, body_world_pose
 from core.physics_calculator import PhysicsCalculator
 from core.geometry_utils import GeometryUtils, FaceProperties, EdgeProperties, VertexProperties
+from core.feature_descriptors import (
+    describe_edge,
+    describe_face,
+    describe_vertex,
+    reference_to_world_transform,
+)
 from core.project_store import (
     ProjectValidationError,
     prepare_import_document,
@@ -75,6 +84,7 @@ from gui.force_dialog import ForceDialog
 from gui.torque_dialog import TorqueDialog
 from gui.motor_dialog import MotorDialog
 from gui.application_controller import ApplicationController
+from gui.event_log import EventLog
 from gui.solver_selector import SolverSelector
 from gui.dynamics_player import DynamicsPlayer
 from gui.simulation_settings_dock import SimulationSettingsDock
@@ -97,6 +107,7 @@ from visualization.force_renderer import ForceRenderer
 from visualization.torque_renderer import TorqueRenderer
 from visualization.motor_renderer import MotorRenderer
 from visualization.force_element_renderer import ForceElementRenderer
+from visualization.agent_highlight_renderer import AgentHighlightRenderer
 
 # Import export module
 from export.exporter import AssemblyExporter
@@ -213,10 +224,32 @@ class MainWindow(QMainWindow):
         self.body_tree = BodyTreeWidget()
         self.main_splitter.addWidget(self.body_tree)
         
-        # Create 3D viewer (middle panel) with click selection
-        self.viewer_3d = SelectableViewer3d(central_widget)
+        # Create 3D viewer container (middle panel) with non-modal pick-request banner above viewer
+        self.viewer_container = QWidget(central_widget)
+        viewer_layout = QVBoxLayout(self.viewer_container)
+        viewer_layout.setContentsMargins(0, 0, 0, 0)
+        viewer_layout.setSpacing(0)
+
+        self.pick_banner = QFrame(self.viewer_container)
+        self.pick_banner.setStyleSheet(
+            "QFrame { background-color: #FFF3CD; border-bottom: 1px solid #E0C46C; }"
+            "QLabel { color: #332701; font-weight: bold; }"
+        )
+        banner_layout = QHBoxLayout(self.pick_banner)
+        banner_layout.setContentsMargins(10, 6, 10, 6)
+        self.pick_banner_label = QLabel("")
+        self.pick_banner_label.setWordWrap(True)
+        self.pick_banner_cancel_btn = QPushButton("Cancel")
+        self.pick_banner_cancel_btn.clicked.connect(self.cancel_pick_request)
+        banner_layout.addWidget(self.pick_banner_label, 1)
+        banner_layout.addWidget(self.pick_banner_cancel_btn, 0)
+        self.pick_banner.setVisible(False)
+        viewer_layout.addWidget(self.pick_banner)
+
+        self.viewer_3d = SelectableViewer3d(self.viewer_container)
         self.viewer_3d.setMinimumWidth(320)
-        self.main_splitter.addWidget(self.viewer_3d)
+        viewer_layout.addWidget(self.viewer_3d, 1)
+        self.main_splitter.addWidget(self.viewer_container)
         
         # Create property panel (right panel)
         self.property_panel = PropertyPanel()
@@ -248,6 +281,8 @@ class MainWindow(QMainWindow):
         self._load_workers = set()
         self._close_requested = False
         self.control_bridge = None
+        self.event_log = EventLog()
+        self._last_drag_source = "user"
         self._pending_load_interactive = True
 
         # --- Drag update throttling for smoothness ---
@@ -272,6 +307,7 @@ class MainWindow(QMainWindow):
         self.torque_renderer = TorqueRenderer(self.display)
         self.motor_renderer = MotorRenderer(self.display)
         self.force_element_renderer = ForceElementRenderer(self.display)
+        self.agent_highlight_renderer = AgentHighlightRenderer(self.display)
         
         # Create world frame at origin
         self.world_frame = Frame(name="World Frame")
@@ -314,9 +350,26 @@ class MainWindow(QMainWindow):
         self.property_panel.frame_rotation_changed.connect(self.on_frame_rotation_changed)
         self.property_panel.body_visibility_changed.connect(self.on_body_visibility_changed)
         self.property_panel.contact_detection_changed.connect(self.on_contact_detection_changed)
+        self.property_panel.clear_selection_requested.connect(self.clear_user_selection)
+        self.property_panel.proposal_accepted.connect(self.on_proposal_accept_clicked)
+        self.property_panel.proposal_rejected.connect(self.reject_proposal)
+
+        # Escape clears the user's feature selection set
+        self._esc_clear_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self._esc_clear_shortcut.activated.connect(self.clear_user_selection)
         
         # Track currently selected body for local frame rendering
         self.selected_body_id: Optional[int] = None
+
+        # Ordered multi-pick feature selection set:
+        # list of {"kind": "face"|"edge"|"vertex", "body_id": int, "index": int}
+        self.user_selection: List[Dict] = []
+
+        # Agent collaboration state (transient; cleared on new load)
+        self.proposals: Dict[str, Dict] = OrderedDict()
+        self._proposal_counter: int = 0
+        self._active_pick_request: Optional[Dict] = None
+        self._last_joint_suggestions: Dict[str, Dict] = {}
 
         # Track last face selection for frame creation
         self.last_face_selection: Optional[Tuple[int, int]] = None  # (body_id, face_index)
@@ -888,6 +941,12 @@ class MainWindow(QMainWindow):
         self.last_face_selection = None
         self.last_edge_selection = None
         self.last_vertex_selection = None
+        self.user_selection.clear()
+        self.property_panel.set_user_selection_count(0)
+        self.agent_highlight_renderer.clear(update_viewer=False)
+        self.clear_proposals()
+        self.cancel_pick_request()
+        self._last_joint_suggestions.clear()
 
         self.assembly_state = None
         self.selected_body_id = None
@@ -951,6 +1010,7 @@ class MainWindow(QMainWindow):
         self.torque_renderer.set_unit_scale(unit_scale)
         self.force_element_renderer.set_unit_scale(unit_scale)
         self.vertex_renderer.set_unit_scale(unit_scale)
+        self.agent_highlight_renderer.set_unit_scale(unit_scale)
         self.viewer_3d.set_unit_scale(unit_scale)
 
         print(f"Found {len(self.bodies)} body/bodies in the assembly:")
@@ -972,6 +1032,15 @@ class MainWindow(QMainWindow):
         self.controller.on_document_replaced()
         if project is not None:
             self._show_restored_project(notes, notify=self._pending_load_interactive)
+        self._emit_event(
+            "model_loaded",
+            {
+                "path": payload.filepath,
+                "body_count": len(self.bodies),
+                "joint_count": len(self.joints),
+            },
+            source="user" if self._pending_load_interactive else "agent",
+        )
         self.load_finished.emit(payload.generation, True, "\n".join(notes))
 
     def on_load_error(self, generation: int, message: str):
@@ -1029,7 +1098,7 @@ class MainWindow(QMainWindow):
             z_range = zmax - zmin
             max_dimension = max(x_range, y_range, z_range)
 
-            axis_scale = max_dimension * 0.2
+            axis_scale = max_dimension * 0.1  # frames at 10% of model size
             self.frame_renderer.set_axis_scale(axis_scale)
             
             force_scale = max_dimension * 0.3
@@ -1119,6 +1188,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Simulation running — pause playback before dragging bodies", 4000)
             return
         print(f"Drag started on body {body_id}")
+        self._last_drag_source = "user"
         self.on_body_selected(body_id)
         self._dragging_body_ref = next((b for b in self.bodies if b.id == body_id), None)
         self._pending_drag_body_id = body_id
@@ -1147,6 +1217,13 @@ class MainWindow(QMainWindow):
             self.controller.finish_drag(body_id)
         else:
             self._refresh_settled_visuals()
+            body = self.document.body_by_id(body_id)
+            origin = body_world_pose(body)[0].tolist() if body is not None else None
+            self._emit_event(
+                "drag_finished",
+                {"body_id": int(body_id), "origin_meters": origin, "converged": True},
+                source=getattr(self, "_last_drag_source", "user"),
+            )
 
     def _apply_pending_drag_update(self):
         """Submit the latest mouse point. The worker replaces any older pending target."""
@@ -1190,9 +1267,43 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def _on_solver_settled(self, _report):
+    def _emit_event(self, kind: str, data: Optional[dict] = None, source: str = "system"):
+        """Safely append an activity event; failures never break GUI actions."""
+        try:
+            log = getattr(self, "event_log", None)
+            if log is not None:
+                log.emit(kind, data=data, source=source)
+        except Exception:
+            pass
+
+    def _on_solver_settled(self, report):
         """Refresh joint graphics and the COM marker after a drag release or assembly solve."""
         self._refresh_settled_visuals()
+        if report is not None:
+            if report.kind == "drag" and report.dragged_body_id is not None:
+                bid = int(report.dragged_body_id)
+                body = self.document.body_by_id(bid)
+                origin = body_world_pose(body)[0].tolist() if body is not None else None
+                self._emit_event(
+                    "drag_finished",
+                    {
+                        "body_id": bid,
+                        "origin_meters": origin,
+                        "converged": bool(report.converged),
+                    },
+                    source=getattr(self, "_last_drag_source", "user"),
+                )
+            self._emit_event(
+                "solve_finished",
+                {
+                    "kind": str(report.kind),
+                    "converged": bool(report.converged),
+                    "joint_feasible": report.joint_feasible,
+                    "max_residual": report.max_residual,
+                    "message": str(report.message or ""),
+                },
+                source="system",
+            )
 
     def _refresh_settled_visuals(self):
         for joint in self.joints.values():
@@ -1223,20 +1334,10 @@ class MainWindow(QMainWindow):
                 return
             trsf = ais.LocalTransformation()
 
-            if self.last_face_selection and self.last_face_selection[0] == body_id:
-                if self.face_renderer.current_ais:
-                    self.face_renderer.current_ais.SetLocalTransformation(trsf)
-                    self.display.Context.Redisplay(self.face_renderer.current_ais, False)
-
-            if self.last_edge_selection and self.last_edge_selection[0] == body_id:
-                if self.edge_renderer.current_ais:
-                    self.edge_renderer.current_ais.SetLocalTransformation(trsf)
-                    self.display.Context.Redisplay(self.edge_renderer.current_ais, False)
-
-            if self.last_vertex_selection and self.last_vertex_selection[0] == body_id:
-                if self.vertex_renderer.current_ais:
-                    self.vertex_renderer.current_ais.SetLocalTransformation(trsf)
-                    self.display.Context.Redisplay(self.vertex_renderer.current_ais, False)
+            self.face_renderer.update_body_transform(body_id, trsf)
+            self.edge_renderer.update_body_transform(body_id, trsf)
+            self.vertex_renderer.update_body_transform(body_id, trsf)
+            self.agent_highlight_renderer.update_body_transform(body_id, trsf)
         except Exception as e:
             # non-fatal
             pass
@@ -1281,12 +1382,13 @@ class MainWindow(QMainWindow):
         """Snap to isometric view (approx. 1,1,1 direction, Z up)."""
         self._set_view(1.0, 1.0, 1.0, 0.0, 0.0, 1.0)
 
-    def on_body_selected(self, body_id: int):
+    def on_body_selected(self, body_id: int, source: str = "user"):
         """
         Handle body selection from the tree widget
 
         Args:
             body_id: ID of the selected body
+            source: Activity source ("user" or "agent")
         """
         print(f"Highlighting body {body_id} in viewer")
         self.body_renderer.highlight_body(body_id)
@@ -1322,6 +1424,14 @@ class MainWindow(QMainWindow):
                 self.frame_renderer.render_frame(
                     selected_body.local_frame, visible=is_visible, local_trsf=trsf
                 )
+        self._emit_event(
+            "body_selected",
+            {
+                "body_id": int(body_id),
+                "name": selected_body.name if selected_body is not None else "",
+            },
+            source=source,
+        )
 
     def on_com_visibility_changed(self, visible: bool):
         """
@@ -1419,99 +1529,766 @@ class MainWindow(QMainWindow):
             # Clear face and edge highlight.
             self.face_renderer.clear_highlight()
             self.edge_renderer.clear_highlight()
+        self._emit_event("selection_mode_changed", {"mode": str(mode)}, source="user")
     
-    def on_face_clicked_in_viewer(self, body_id: int, face_index: int):
-        """
-        Handle face click selection from the 3D viewer
-        
-        Args:
-            body_id: ID of the body containing the face
-            face_index: Index of the clicked face
-        """
-        print(f"Face clicked: Body {body_id}, Face {face_index}")
-        
-        # Get face properties
-        if body_id in self.face_properties_map and face_index < len(self.face_properties_map[body_id]):
-            face_props = self.face_properties_map[body_id][face_index]
+    def _body_trsf(self, body_id: int):
+        body_ais = self.body_renderer.body_ais_shapes.get(body_id)
+        if body_ais is not None:
+            try:
+                return body_ais.LocalTransformation()
+            except Exception:
+                return None
+        return None
+
+    def _feature_props(self, kind: str, body_id: int, index: int):
+        kind_l = str(kind).strip().lower()
+        body_id = int(body_id)
+        index = int(index)
+        if kind_l == "face":
+            props_list = self.face_properties_map.get(body_id, [])
+        elif kind_l == "edge":
+            props_list = self.edge_properties_map.get(body_id, [])
+        elif kind_l == "vertex":
+            props_list = self.vertex_properties_map.get(body_id, [])
+        else:
+            raise ValueError(f"Unknown feature kind {kind!r}. Expected 'face', 'edge', or 'vertex'.")
+        if index < 0 or index >= len(props_list):
+            raise ValueError(f"{kind_l.capitalize()} index {index} out of range for body {body_id}.")
+        return kind_l, props_list[index]
+
+    def _refresh_user_selection_highlights(self):
+        face_items = []
+        edge_items = []
+        vertex_items = []
+        last_face = None
+        last_edge = None
+        last_vertex = None
+
+        for entry in self.user_selection:
+            kind = entry["kind"]
+            bid = int(entry["body_id"])
+            idx = int(entry["index"])
+            trsf = self._body_trsf(bid)
+            if kind == "face":
+                flist = self.face_properties_map.get(bid, [])
+                if 0 <= idx < len(flist):
+                    face_items.append((flist[idx].face, trsf, bid))
+                    last_face = (bid, idx)
+            elif kind == "edge":
+                elist = self.edge_properties_map.get(bid, [])
+                if 0 <= idx < len(elist):
+                    edge_items.append((elist[idx].edge, trsf, bid))
+                    last_edge = (bid, idx)
+            elif kind == "vertex":
+                vlist = self.vertex_properties_map.get(bid, [])
+                if 0 <= idx < len(vlist):
+                    vertex_items.append((vlist[idx].vertex, trsf, bid))
+                    last_vertex = (bid, idx)
+
+        self.last_face_selection = last_face
+        self.last_edge_selection = last_edge
+        self.last_vertex_selection = last_vertex
+
+        self.face_renderer.highlight_faces(face_items)
+        self.edge_renderer.highlight_edges(edge_items)
+        self.vertex_renderer.highlight_vertices(vertex_items)
+        self.property_panel.set_user_selection_count(len(self.user_selection))
+
+    def _record_user_pick(self, kind: str, body_id: int, index: int, append: bool = False):
+        body_id = int(body_id)
+        index = int(index)
+        key = (kind, body_id, index)
+
+        # During an active request_pick for multiple items, plain clicks also append
+        effective_append = bool(append)
+        if self._active_pick_request is not None:
+            req = self._active_pick_request
+            if req["pick_kind"] == kind and req["count"] > 1:
+                effective_append = True
+
+        if effective_append:
+            existing_idx = next(
+                (i for i, e in enumerate(self.user_selection)
+                 if (e["kind"], int(e["body_id"]), int(e["index"])) == key),
+                None,
+            )
+            if existing_idx is not None:
+                if bool(append):
+                    # Explicit Shift/Ctrl click toggles off an existing selection
+                    self.user_selection.pop(existing_idx)
+            else:
+                self.user_selection.append({"kind": kind, "body_id": body_id, "index": index})
+        else:
+            self.user_selection = [{"kind": kind, "body_id": body_id, "index": index}]
+
+        self._refresh_user_selection_highlights()
+        self._update_property_panel_for_latest_pick()
+        payload = self.get_user_selection_payload()
+        self._emit_event(
+            "selection_changed",
+            {"items": payload["items"], "count": len(payload["items"])},
+            source="user",
+        )
+        self._check_active_pick_request(kind)
+
+    def _update_property_panel_for_latest_pick(self):
+        if not self.user_selection:
+            self.property_panel.show_no_selection()
+            return
+        latest = self.user_selection[-1]
+        kind = latest["kind"]
+        bid = int(latest["body_id"])
+        idx = int(latest["index"])
+        if kind == "face" and bid in self.face_properties_map and idx < len(self.face_properties_map[bid]):
             self.property_panel.set_selection_mode("Face")
-            self.property_panel.show_face_properties(face_props)
-            self.last_face_selection = (body_id, face_index)
-            
-            # Highlight the face, applying body's current pose transform so it follows drags
-            trsf = None
-            body_ais = self.body_renderer.body_ais_shapes.get(body_id)
-            if body_ais:
+            self.property_panel.show_face_properties(self.face_properties_map[bid][idx])
+        elif kind == "edge" and bid in self.edge_properties_map and idx < len(self.edge_properties_map[bid]):
+            self.property_panel.set_selection_mode("Edge")
+            self.property_panel.show_edge_properties(self.edge_properties_map[bid][idx])
+        elif kind == "vertex" and bid in self.vertex_properties_map and idx < len(self.vertex_properties_map[bid]):
+            self.property_panel.set_selection_mode("Vertex")
+            self.property_panel.show_vertex_properties(self.vertex_properties_map[bid][idx])
+
+    def clear_user_selection(self, emit_event: bool = True) -> int:
+        """Clear all user-picked features and their highlights."""
+        cleared = len(self.user_selection)
+        self.user_selection.clear()
+        self.last_face_selection = None
+        self.last_edge_selection = None
+        self.last_vertex_selection = None
+        self.face_renderer.clear_highlight(update_viewer=False)
+        self.edge_renderer.clear_highlight(update_viewer=False)
+        self.vertex_renderer.clear_highlight(update_viewer=True)
+        self.property_panel.set_user_selection_count(0)
+        if emit_event and cleared > 0:
+            self._emit_event("selection_changed", {"items": [], "count": 0}, source="user")
+        return cleared
+
+    def describe_feature(self, kind: str, body_id: int, index: int, world: bool = True) -> dict:
+        """Return a geometry descriptor dict (in meters) for a face, edge, or vertex."""
+        kind_l, props = self._feature_props(kind, body_id, index)
+        body = self.document.body_by_id(int(body_id)) if world else None
+        if kind_l == "face":
+            return describe_face(props, body=body)
+        if kind_l == "edge":
+            return describe_edge(props, body=body)
+        return describe_vertex(props, body=body)
+
+    def get_user_selection_payload(self) -> dict:
+        """Serialize ``self.user_selection`` with body names, order, and geometry descriptors."""
+        items = []
+        for order, entry in enumerate(self.user_selection):
+            kind = entry["kind"]
+            bid = int(entry["body_id"])
+            idx = int(entry["index"])
+            body = self.document.body_by_id(bid)
+            body_name = body.name if body is not None else f"Body_{bid}"
+            try:
+                geom = self.describe_feature(kind, bid, idx, world=True)
+            except Exception:
+                geom = {}
+            items.append({
+                "kind": kind,
+                "body_id": bid,
+                "body_name": body_name,
+                "index": idx,
+                "order": order,
+                "geometry": geom,
+            })
+        return {"items": items}
+
+    def create_frame_from_feature(
+        self,
+        kind: str,
+        body_id: int,
+        index: int,
+        name: Optional[str] = None,
+        created_by: str = "user",
+    ) -> Frame:
+        """Create, register, and render a body-attached frame from a face, edge, or vertex."""
+        body_id = int(body_id)
+        index = int(index)
+        if self.document.body_by_id(body_id) is None:
+            raise ValueError(f"Body {body_id} does not exist.")
+        kind_l, props = self._feature_props(kind, body_id, index)
+        prefix = {"face": "F", "edge": "E", "vertex": "V"}[kind_l]
+
+        frame_name = str(name).strip() if name else ""
+        if not frame_name:
+            base_name = f"Frame_B{body_id}_{prefix}{index}"
+            frame_name = base_name
+            suffix = 1
+            while frame_name in self.created_frames:
+                frame_name = f"{base_name}_{suffix}"
+                suffix += 1
+        elif frame_name in self.created_frames:
+            raise ValueError(f"Frame '{frame_name}' already exists.")
+
+        if kind_l == "face":
+            frame = GeometryUtils.frame_from_face(props, name=frame_name, unit_scale=self.unit_scale)
+        elif kind_l == "edge":
+            frame = GeometryUtils.frame_from_edge(props, name=frame_name, unit_scale=self.unit_scale)
+        else:
+            frame = GeometryUtils.frame_from_vertex(props, name=frame_name)
+        frame.created_by = str(created_by or "user")
+
+        self.document.add_frame(frame, body_id, "reference_geometry")
+        trsf = self._body_ais_local_trsf(body_id)
+        self.frame_renderer.render_frame(frame, visible=True, local_trsf=trsf)
+        self.body_tree.update_frames(self.created_frames.values())
+        self._emit_event(
+            "frame_created",
+            {"name": frame.name, "bodies": [body_id], "created_by": frame.created_by},
+            source="agent" if frame.created_by == "agent" else "user",
+        )
+        return frame
+
+    def _model_size(self) -> float:
+        """Approximate bounding span of the assembly in meters (fallback 1.0)."""
+        pts = []
+        for body in self.bodies:
+            try:
+                pos, _ = body_world_pose(body)
+                if np.isfinite(pos).all():
+                    pts.append(pos)
+            except Exception:
+                pass
+        if len(pts) >= 2:
+            arr = np.vstack(pts)
+            span = float(np.linalg.norm(arr.max(axis=0) - arr.min(axis=0)))
+            if np.isfinite(span) and span > 1e-6:
+                return span
+        return 1.0
+
+    def create_joint_from_spec(
+        self,
+        name: str,
+        joint_type_str: str,
+        body1_id: int,
+        body2_id: int,
+        frame1_name: str,
+        frame2_name: str,
+        axis1: str = "+Z",
+        axis2: str = "+Z",
+        flip1: bool = False,
+        flip2: bool = False,
+        align: str = "auto",
+        length: Optional[float] = None,
+        offset: str = "coincident",
+        created_by: str = "user",
+        assemble: bool = False,
+    ) -> Joint:
+        """Create, register, and render a kinematic joint from named body frames."""
+        name = str(name).strip()
+        if not name:
+            raise ValueError("Joint name cannot be empty.")
+        if name in self.joints:
+            raise ValueError(f"Joint '{name}' already exists.")
+        jt_str = str(joint_type_str).strip().upper()
+        try:
+            joint_type = JointType[jt_str]
+        except KeyError as exc:
+            raise ValueError(f"Unknown joint_type {jt_str!r}. Valid: {[t.name for t in JointType]}") from exc
+        body1_id = int(body1_id)
+        body2_id = int(body2_id)
+        opts1 = {opt.name: opt for opt in self._joint_frames_for_body(body1_id)}
+        opts2 = {opt.name: opt for opt in self._joint_frames_for_body(body2_id)}
+        if frame1_name not in opts1:
+            raise ValueError(f"Frame '{frame1_name}' not available for body {body1_id}. Available: {list(opts1)}")
+        if frame2_name not in opts2:
+            raise ValueError(f"Frame '{frame2_name}' not available for body {body2_id}. Available: {list(opts2)}")
+        bodies_by_id = {-1: self.ground_body, **{int(b.id): b for b in self.bodies}}
+        joint = make_joint(
+            name=name,
+            joint_type=joint_type,
+            body1_id=body1_id,
+            body2_id=body2_id,
+            frame1=opts1[frame1_name],
+            frame2=opts2[frame2_name],
+            body1=bodies_by_id.get(body1_id),
+            body2=bodies_by_id.get(body2_id),
+            pose1=self._body_pose_tuple(body1_id),
+            pose2=self._body_pose_tuple(body2_id),
+            axis1=str(axis1),
+            axis2=str(axis2),
+            flip1=bool(flip1),
+            flip2=bool(flip2),
+            align=str(align),
+            length=length,
+            offset=str(offset),
+            model_size=self._model_size(),
+        )
+        joint.created_by = str(created_by or "user")
+        self.document.add_joint(joint)
+        if assemble and self.document.state is not None:
+            self.controller.solve_assembly(notify=False)
+        else:
+            self.controller.on_topology_changed()
+        self.body_tree.update_joints_list(self.joints.values())
+        self.joint_renderer.render_joint(joint, bodies=self.bodies, ground_body=self.ground_body)
+        evt_data = {
+            "name": joint.name,
+            "bodies": [int(joint.body1_id), int(joint.body2_id)],
+            "joint_type": joint.joint_type.name,
+            "created_by": joint.created_by,
+            "adjustments": list(joint.adjustments),
+        }
+        if joint.length is not None:
+            evt_data["length"] = float(joint.length)
+        self._emit_event(
+            "joint_created",
+            evt_data,
+            source="agent" if joint.created_by == "agent" else "user",
+        )
+        return joint
+
+    def highlight_features(self, items: list, color: str = "orange", label: Optional[str] = None) -> int:
+        """Render agent-owned highlights without altering ``self.user_selection``."""
+        resolved = []
+        for item in items:
+            kind = str(item.get("kind", "face")).strip().lower()
+            bid = int(item["body_id"])
+            body = self.document.body_by_id(bid)
+            if body is None:
+                raise ValueError(f"Body {bid} does not exist.")
+            trsf = self._body_trsf(bid)
+            delta_o, delta_r = reference_to_world_transform(body)
+            if kind == "body":
+                if body.shape is None:
+                    raise ValueError(f"Body {bid} has no geometry shape.")
+                pt = body_world_frame(body).origin
+                resolved.append({
+                    "kind": "body", "shape": body.shape, "trsf": trsf,
+                    "body_id": bid, "world_point": pt,
+                })
+            else:
+                idx = int(item["index"])
+                kind_l, props = self._feature_props(kind, bid, idx)
+                if kind_l == "face":
+                    shape = props.face
+                    local_pt = props.center
+                elif kind_l == "edge":
+                    shape = props.edge
+                    local_pt = props.midpoint
+                else:
+                    shape = props.vertex
+                    local_pt = props.coordinates
+                world_pt = delta_o + delta_r @ np.asarray(local_pt, dtype=float)
+                resolved.append({
+                    "kind": kind_l, "shape": shape, "trsf": trsf,
+                    "body_id": bid, "world_point": world_pt,
+                })
+        return self.agent_highlight_renderer.highlight_items(resolved, color=color, label=label)
+
+    def clear_agent_highlights(self) -> int:
+        """Clear all agent-owned highlights and labels."""
+        return self.agent_highlight_renderer.clear(update_viewer=True)
+
+    def start_pick_request(self, operation: dict, prompt: str, kind: str = "face", count: int = 1):
+        """Show the non-modal pick banner and wait asynchronously for user picks."""
+        kind_l = str(kind).strip().lower()
+        if kind_l not in ("face", "edge", "vertex"):
+            raise ValueError(f"Unsupported pick kind {kind!r}. Expected 'face', 'edge', or 'vertex'.")
+        count = int(count)
+        if count < 1:
+            raise ValueError("count must be >= 1.")
+
+        # Cancel any previous pending pick request cleanly
+        if self._active_pick_request is not None:
+            self.cancel_pick_request(source="agent")
+
+        self.clear_user_selection(emit_event=False)
+        mode_name = kind_l.capitalize()
+        self.property_panel.set_selection_mode(mode_name)
+        self.viewer_3d.set_selection_mode(mode_name)
+
+        self._active_pick_request = {
+            "operation": operation,
+            "prompt": str(prompt),
+            "pick_kind": kind_l,
+            "count": count,
+        }
+        self._update_pick_banner_text()
+        self.pick_banner.setVisible(True)
+
+    def _update_pick_banner_text(self):
+        req = self._active_pick_request
+        if req is None:
+            return
+        picked = sum(1 for e in self.user_selection if e["kind"] == req["pick_kind"])
+        self.pick_banner_label.setText(
+            f"Agent asks: {req['prompt']}  ({picked}/{req['count']} {req['pick_kind']})"
+        )
+
+    def _check_active_pick_request(self, picked_kind: str):
+        req = self._active_pick_request
+        if req is None:
+            return
+        if picked_kind != req["pick_kind"]:
+            return
+        matching = [e for e in self.user_selection if e["kind"] == req["pick_kind"]]
+        self._update_pick_banner_text()
+        if len(matching) >= req["count"]:
+            payload = self.get_user_selection_payload()
+            filtered = [item for item in payload["items"] if item["kind"] == req["pick_kind"]][: req["count"]]
+            for i, item in enumerate(filtered):
+                item["order"] = i
+            op = req["operation"]
+            op["status"] = "completed"
+            op["result"] = {"items": filtered}
+            self._active_pick_request = None
+            self.pick_banner.setVisible(False)
+            self._emit_event(
+                "pick_completed",
+                {
+                    "operation_id": op.get("operation_id"),
+                    "prompt": req["prompt"],
+                    "items": filtered,
+                },
+                source="user",
+            )
+
+    def cancel_pick_request(self, _checked: bool = False, *, source: str = "user"):
+        """Cancel any active agent pick request and hide the banner."""
+        req = self._active_pick_request
+        if req is not None:
+            op = req["operation"]
+            was_running = op.get("status") == "running"
+            if was_running:
+                op["status"] = "cancelled"
+                op["result"] = {"items": []}
+            self._active_pick_request = None
+            if was_running:
+                self._emit_event(
+                    "pick_cancelled",
+                    {
+                        "operation_id": op.get("operation_id"),
+                        "prompt": req["prompt"],
+                        "items": [],
+                    },
+                    source=source,
+                )
+        if hasattr(self, "pick_banner"):
+            self.pick_banner.setVisible(False)
+
+    def _resolve_proposal_world_frame(self, body_id: int, spec) -> Frame:
+        body_id = int(body_id)
+        body = self.ground_body if body_id == -1 else self.document.body_by_id(body_id)
+        if body is None:
+            raise ValueError(f"Body {body_id} does not exist.")
+        if isinstance(spec, str):
+            opts = {opt.name: opt for opt in self._joint_frames_for_body(body_id)}
+            if spec not in opts:
+                raise ValueError(f"Frame '{spec}' not available for body {body_id}. Available: {list(opts)}")
+            opt = opts[spec]
+            return attachment_world_frame(opt.frame, body, opt.coordinates)
+        if isinstance(spec, dict):
+            kind = spec.get("kind", "face")
+            spec_bid = int(spec.get("body_id", body_id))
+            if spec_bid != body_id:
+                raise ValueError(f"Feature body_id {spec_bid} does not match joint body {body_id}.")
+            idx = int(spec["index"])
+            kind_l, props = self._feature_props(kind, spec_bid, idx)
+            if kind_l == "face":
+                ref = GeometryUtils.frame_from_face(props, name="ghost", unit_scale=self.unit_scale)
+            elif kind_l == "edge":
+                ref = GeometryUtils.frame_from_edge(props, name="ghost", unit_scale=self.unit_scale)
+            else:
+                ref = GeometryUtils.frame_from_vertex(props, name="ghost")
+            return attachment_world_frame(ref, body, "reference_geometry")
+        raise ValueError("Frame spec must be an existing frame name or a feature dict {kind, body_id, index}.")
+
+    def add_proposal(
+        self,
+        name: str,
+        joint_type: str,
+        body1_id: int,
+        body2_id: int,
+        frame1,
+        frame2,
+        rationale: str = "",
+        axis1: str = "+Z",
+        axis2: str = "+Z",
+        flip1: bool = False,
+        flip2: bool = False,
+        align: str = "auto",
+        length: Optional[float] = None,
+        offset: str = "coincident",
+    ) -> dict:
+        """Create a pending joint proposal, render its ghost preview, and update the UI."""
+        name = str(name).strip()
+        if not name:
+            raise ValueError("Proposal joint name cannot be empty.")
+        if name in self.joints:
+            raise ValueError(f"Joint '{name}' already exists.")
+        jt_str = str(joint_type).strip().upper()
+        if jt_str not in JointType.__members__:
+            raise ValueError(f"Unknown joint_type {jt_str!r}. Valid: {[t.name for t in JointType]}")
+        jt_enum = JointType[jt_str]
+        offset_key = str(offset).strip().lower()
+        if offset_key not in ("coincident", "capture"):
+            raise ValueError(f"Unsupported offset mode {offset!r}. Expected 'coincident' or 'capture'.")
+        body1_id = int(body1_id)
+        body2_id = int(body2_id)
+        w1 = self._resolve_proposal_world_frame(body1_id, frame1)
+        w2 = self._resolve_proposal_world_frame(body2_id, frame2)
+        if jt_enum in AXIAL_JOINTS:
+            w1.rotation_matrix = w1.rotation_matrix @ axis_alignment(str(axis1))
+            w2.rotation_matrix = w2.rotation_matrix @ axis_alignment(str(axis2))
+        flip_rot = np.diag([1.0, -1.0, -1.0])
+        if flip1:
+            w1.rotation_matrix = w1.rotation_matrix @ flip_rot
+        if flip2:
+            w2.rotation_matrix = w2.rotation_matrix @ flip_rot
+
+        adjustments = []
+        if jt_enum == JointType.FIXED and offset_key == "capture":
+            w2 = Frame(
+                np.array(w1.origin, dtype=float, copy=True),
+                np.array(w1.rotation_matrix, dtype=float, copy=True),
+                w2.name,
+            )
+        else:
+            w1, w2, adjustments = resolve_joint_markers(
+                jt_enum, w1, w2, align=str(align), model_size=self._model_size(),
+            )
+
+        resolved_length = None
+        if jt_enum == JointType.DISTANCE:
+            resolved_length = (
+                float(np.linalg.norm(w2.origin - w1.origin))
+                if length is None
+                else float(length)
+            )
+            if not np.isfinite(resolved_length) or resolved_length <= 1e-9:
+                raise ValueError(
+                    f"DISTANCE joint '{name}' requires length > 1e-9 m (got {resolved_length}). "
+                    "Use SPHERICAL for coincident points."
+                )
+
+        self._proposal_counter += 1
+        pid = f"prop_{self._proposal_counter}"
+        proposal = {
+            "id": pid,
+            "name": name,
+            "joint_type": jt_str,
+            "body1_id": body1_id,
+            "body2_id": body2_id,
+            "frame1": dict(frame1) if isinstance(frame1, dict) else str(frame1),
+            "frame2": dict(frame2) if isinstance(frame2, dict) else str(frame2),
+            "axis1": str(axis1),
+            "axis2": str(axis2),
+            "flip1": bool(flip1),
+            "flip2": bool(flip2),
+            "align": str(align),
+            "offset": offset_key,
+            "adjustments": adjustments,
+            "rationale": str(rationale or ""),
+            "status": "pending",
+            "joint_name": None,
+        }
+        if resolved_length is not None:
+            proposal["length"] = resolved_length
+        self.proposals[pid] = proposal
+        self._proposal_ghost_frames = getattr(self, "_proposal_ghost_frames", {})
+        self._proposal_ghost_frames[pid] = (
+            Frame(w1.origin.copy(), w1.rotation_matrix.copy(), f"{name}_Body1"),
+            Frame(w2.origin.copy(), w2.rotation_matrix.copy(), f"{name}_Body2"),
+        )
+        self.joint_renderer.render_proposal_ghost(pid, w1, w2)
+        self.property_panel.update_proposals(list(self.proposals.values()))
+        return dict(proposal)
+
+    def accept_proposal(self, proposal_id: str) -> dict:
+        """Accept a pending proposal: create frames/joint with created_by='agent-proposed'."""
+        prop = self.proposals.get(proposal_id)
+        if prop is None:
+            raise ValueError(f"Proposal '{proposal_id}' not found.")
+        if prop["status"] != "pending":
+            return dict(prop)
+
+        frames_before = set(self.created_frames)
+
+        def _ensure_frame_name(body_id: int, spec) -> str:
+            if isinstance(spec, str):
+                return spec
+            frame = self.create_frame_from_feature(
+                spec.get("kind", "face"),
+                int(spec.get("body_id", body_id)),
+                int(spec["index"]),
+                name=None,
+                created_by="agent-proposed",
+            )
+            return frame.name
+
+        try:
+            f1_name = _ensure_frame_name(prop["body1_id"], prop["frame1"])
+            f2_name = _ensure_frame_name(prop["body2_id"], prop["frame2"])
+            joint = self.create_joint_from_spec(
+                name=prop["name"],
+                joint_type_str=prop["joint_type"],
+                body1_id=prop["body1_id"],
+                body2_id=prop["body2_id"],
+                frame1_name=f1_name,
+                frame2_name=f2_name,
+                axis1=prop.get("axis1", "+Z"),
+                axis2=prop.get("axis2", "+Z"),
+                flip1=prop.get("flip1", False),
+                flip2=prop.get("flip2", False),
+                align=prop.get("align", "auto"),
+                length=prop.get("length"),
+                offset=prop.get("offset", "coincident"),
+                created_by="agent-proposed",
+                assemble=True,
+            )
+        except Exception:
+            # Roll back frames created for this proposal so a failed accept leaves no residue.
+            for fname in set(self.created_frames) - frames_before:
+                self.document.delete_frame(fname)
+                self.frame_renderer.remove_frame(fname, update_viewer=False)
+            self.body_tree.update_frames(self.created_frames.values())
+            raise
+        self.joint_renderer.remove_proposal_ghost(proposal_id)
+        prop["status"] = "accepted"
+        prop["joint_name"] = joint.name
+        self.property_panel.update_proposals(list(self.proposals.values()))
+        self._emit_event(
+            "proposal_accepted",
+            {
+                "id": proposal_id,
+                "name": prop["name"],
+                "joint_type": prop["joint_type"],
+                "joint_name": joint.name,
+            },
+            source="user",
+        )
+        return dict(prop)
+
+    def on_proposal_accept_clicked(self, proposal_id: str):
+        """GUI Accept button: report failures instead of raising inside a Qt slot."""
+        try:
+            self.accept_proposal(proposal_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not accept proposal", str(exc))
+
+    def reject_proposal(self, proposal_id: str) -> dict:
+        """Reject a pending proposal and remove its ghost preview."""
+        prop = self.proposals.get(proposal_id)
+        if prop is None:
+            raise ValueError(f"Proposal '{proposal_id}' not found.")
+        self.joint_renderer.remove_proposal_ghost(proposal_id)
+        was_pending = prop["status"] == "pending"
+        if was_pending:
+            prop["status"] = "rejected"
+        self.property_panel.update_proposals(list(self.proposals.values()))
+        if was_pending:
+            self._emit_event(
+                "proposal_rejected",
+                {
+                    "id": proposal_id,
+                    "name": prop["name"],
+                    "joint_type": prop["joint_type"],
+                    "joint_name": prop.get("joint_name"),
+                },
+                source="user",
+            )
+        return dict(prop)
+
+    def withdraw_proposal(self, proposal_id: str) -> dict:
+        """Withdraw a pending proposal (agent-initiated) and remove its ghost preview."""
+        prop = self.proposals.get(proposal_id)
+        if prop is None:
+            raise ValueError(f"Proposal '{proposal_id}' not found.")
+        self.joint_renderer.remove_proposal_ghost(proposal_id)
+        was_pending = prop["status"] == "pending"
+        if was_pending:
+            prop["status"] = "withdrawn"
+        self.property_panel.update_proposals(list(self.proposals.values()))
+        if was_pending:
+            self._emit_event(
+                "proposal_withdrawn",
+                {
+                    "id": proposal_id,
+                    "name": prop["name"],
+                    "joint_type": prop["joint_type"],
+                    "joint_name": prop.get("joint_name"),
+                },
+                source="agent",
+            )
+        return dict(prop)
+
+    def clear_proposals(self):
+        """Clear all transient proposals and their ghost previews."""
+        self.proposals.clear()
+        if hasattr(self, "joint_renderer"):
+            self.joint_renderer.clear_proposal_ghosts(update_viewer=False)
+        if hasattr(self, "property_panel"):
+            self.property_panel.update_proposals([])
+
+    def build_suggester_bodies_data(self) -> list:
+        """Build world-space face descriptor records for ``core.joint_suggester.suggest_joints``."""
+        from OCC.Core.Bnd import Bnd_Box
+        from OCC.Core.BRepBndLib import brepbndlib
+
+        result = []
+        scale = float(self.unit_scale or 1.0)
+        for body in self.bodies:
+            faces_props = self.face_properties_map.get(body.id, [])
+            faces = [describe_face(fp, body=body, include_bbox=False) for fp in faces_props]
+            entry = {
+                "body_id": int(body.id),
+                "name": body.name,
+                "faces": faces,
+            }
+            if body.shape is not None:
                 try:
-                    trsf = body_ais.LocalTransformation()
-                except:
+                    box = Bnd_Box()
+                    brepbndlib.Add(body.shape, box)
+                    if not box.IsVoid():
+                        xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
+                        delta_o, delta_r = reference_to_world_transform(body)
+                        corners = np.array(
+                            [[x * scale, y * scale, z * scale]
+                             for x in (xmin, xmax) for y in (ymin, ymax) for z in (zmin, zmax)],
+                            dtype=float,
+                        )
+                        w_corners = (delta_r @ corners.T).T + delta_o
+                        entry["bbox_min"] = w_corners.min(axis=0).tolist()
+                        entry["bbox_max"] = w_corners.max(axis=0).tolist()
+                except Exception:
                     pass
-            self.face_renderer.highlight_face(face_props.face, trsf)
+            result.append(entry)
+        return result
+
+    def on_face_clicked_in_viewer(self, body_id: int, face_index: int, append: bool = False):
+        """Handle face click selection from the 3D viewer (plain click replaces, Shift/Ctrl appends/toggles)."""
+        print(f"Face clicked: Body {body_id}, Face {face_index} (append={bool(append)})")
+        if body_id in self.face_properties_map and 0 <= face_index < len(self.face_properties_map[body_id]):
+            self._record_user_pick("face", body_id, face_index, append=bool(append))
         else:
             print(f"Face properties not found for body {body_id}, face {face_index}")
-            self.last_face_selection = None
-            self.face_renderer.clear_highlight()
-    
-    def on_edge_clicked_in_viewer(self, body_id: int, edge_index: int):
-        """
-        Handle edge click selection from the 3D viewer 
-        
-        Args:
-            body_id: ID of the body containing the edge
-            edge_index: Index of the clicked edge
-        """
-        print(f"Edge clicked: Body {body_id}, Edge {edge_index}")
-        
-        # Get edge properties
-        if body_id in self.edge_properties_map and edge_index < len(self.edge_properties_map[body_id]):
-            edge_props = self.edge_properties_map[body_id][edge_index]
-            self.property_panel.set_selection_mode("Edge")
-            self.property_panel.show_edge_properties(edge_props)
-            self.last_edge_selection = (body_id, edge_index)
-            
-            # Highlight the edge, applying body's current pose transform so it follows drags
-            trsf = None
-            body_ais = self.body_renderer.body_ais_shapes.get(body_id)
-            if body_ais:
-                try:
-                    trsf = body_ais.LocalTransformation()
-                except:
-                    pass
-            self.edge_renderer.highlight_edge(edge_props.edge, trsf)
+            if not append:
+                self.clear_user_selection()
+
+    def on_edge_clicked_in_viewer(self, body_id: int, edge_index: int, append: bool = False):
+        """Handle edge click selection from the 3D viewer (plain click replaces, Shift/Ctrl appends/toggles)."""
+        print(f"Edge clicked: Body {body_id}, Edge {edge_index} (append={bool(append)})")
+        if body_id in self.edge_properties_map and 0 <= edge_index < len(self.edge_properties_map[body_id]):
+            self._record_user_pick("edge", body_id, edge_index, append=bool(append))
         else:
             print(f"Edge properties not found for body {body_id}, edge {edge_index}")
-            self.last_edge_selection = None
-            self.edge_renderer.clear_highlight()
-    
-    def on_vertex_clicked_in_viewer(self, body_id: int, vertex_index: int):
-        """
-        Handle vertex click selection from the 3D viewer
-        
-        Args:
-            body_id: ID of the body containing the vertex
-            vertex_index: Index of the clicked vertex
-        """
-        print(f"Vertex clicked: Body {body_id}, Vertex {vertex_index}")
-        
-        # Get vertex properties
-        if body_id in self.vertex_properties_map and vertex_index < len(self.vertex_properties_map[body_id]):
-            vertex_props = self.vertex_properties_map[body_id][vertex_index]
-            self.property_panel.set_selection_mode("Vertex")
-            self.property_panel.show_vertex_properties(vertex_props)
-            self.last_vertex_selection = (body_id, vertex_index)
-            
-            # Highlight the vertex, applying body's current pose transform so it follows drags
-            trsf = None
-            body_ais = self.body_renderer.body_ais_shapes.get(body_id)
-            if body_ais:
-                try:
-                    trsf = body_ais.LocalTransformation()
-                except:
-                    pass
-            self.vertex_renderer.highlight_vertex(vertex_props.vertex, trsf)
+            if not append:
+                self.clear_user_selection()
+
+    def on_vertex_clicked_in_viewer(self, body_id: int, vertex_index: int, append: bool = False):
+        """Handle vertex click selection from the 3D viewer (plain click replaces, Shift/Ctrl appends/toggles)."""
+        print(f"Vertex clicked: Body {body_id}, Vertex {vertex_index} (append={bool(append)})")
+        if body_id in self.vertex_properties_map and 0 <= vertex_index < len(self.vertex_properties_map[body_id]):
+            self._record_user_pick("vertex", body_id, vertex_index, append=bool(append))
         else:
             print(f"Vertex properties not found for body {body_id}, vertex {vertex_index}")
-            self.last_vertex_selection = None
-            self.vertex_renderer.clear_highlight()
+            if not append:
+                self.clear_user_selection()
 
     def on_create_frame_from_face(self):
         """Create and render a frame from the last selected face"""
@@ -1546,6 +2323,11 @@ class MainWindow(QMainWindow):
         self.body_tree.select_frame(frame_name)
 
         self.property_panel.show_frame_properties(frame)
+        self._emit_event(
+            "frame_created",
+            {"name": frame_name, "bodies": [int(body_id)], "created_by": frame.created_by},
+            source="user",
+        )
         cm = getattr(face_props, "center_model", None)
         print(
             f"Created frame '{frame_name}' from face {face_index} on body {body_id} "
@@ -1582,6 +2364,11 @@ class MainWindow(QMainWindow):
         self.body_tree.select_frame(frame_name)
 
         self.property_panel.show_frame_properties(frame)
+        self._emit_event(
+            "frame_created",
+            {"name": frame_name, "bodies": [int(body_id)], "created_by": frame.created_by},
+            source="user",
+        )
         print(f"Created frame '{frame_name}' from edge {edge_index} on body {body_id} at {frame.origin}")
 
     def on_create_frame_from_vertex(self):
@@ -1614,6 +2401,11 @@ class MainWindow(QMainWindow):
         self.body_tree.select_frame(frame_name)
 
         self.property_panel.show_frame_properties(frame)
+        self._emit_event(
+            "frame_created",
+            {"name": frame_name, "bodies": [int(body_id)], "created_by": frame.created_by},
+            source="user",
+        )
         print(f"Created frame '{frame_name}' from vertex {vertex_index} on body {body_id} at {frame.origin}")
 
     def _rerender_user_frame(self, frame_name: str):
@@ -1698,10 +2490,12 @@ class MainWindow(QMainWindow):
             frame = self.created_frames[frame_name]
             self.property_panel.show_frame_properties(frame)
 
-    def on_frame_deleted(self, frame_name: str):
+    def on_frame_deleted(self, frame_name: str, source: str = "user"):
         """Handle frame deletion request"""
         print(f"Deleting frame: {frame_name}")
         if frame_name in self.created_frames:
+            frame = self.created_frames[frame_name]
+            parent_bid = self.frame_to_body_map.get(frame_name)
             dependent_els = self.document.force_elements_using_frame(frame_name)
             for el_name in dependent_els:
                 self.force_element_renderer.remove_element(el_name)
@@ -1713,6 +2507,15 @@ class MainWindow(QMainWindow):
                 self.dynamics_player.mark_session_dirty()
             # Clear property panel
             self.property_panel.show_no_selection()
+            self._emit_event(
+                "frame_deleted",
+                {
+                    "name": frame_name,
+                    "bodies": [] if parent_bid is None else [int(parent_bid)],
+                    "created_by": str(getattr(frame, "created_by", "user") or "user"),
+                },
+                source=source,
+            )
     
     def on_body_deleted(self, body_id: int):
         """Handle body deletion request."""
@@ -1902,7 +2705,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        dialog = JointCreationDialog(all_bodies, frame_options, self)
+        dialog = JointCreationDialog(all_bodies, frame_options, self, model_size=self._model_size())
         dialog.preview_changed.connect(self._preview_joint_frames)
         try:
             accepted = dialog.exec()
@@ -1933,23 +2736,42 @@ class MainWindow(QMainWindow):
                 axis2=request["axis2"],
                 flip1=request["flip1"],
                 flip2=request["flip2"],
+                align=request.get("align", "auto"),
+                length=request.get("length"),
+                offset=request.get("offset", "coincident"),
+                model_size=self._model_size(),
             )
         except (TypeError, ValueError) as error:
             QMessageBox.warning(self, "Invalid Joint Frames", str(error))
             return
 
         self.document.add_joint(joint)
-        self.controller.on_topology_changed()
-        self.body_tree.update_joints_list(self.joints.values())
-        self.joint_renderer.render_joint(
-            joint, bodies=self.bodies, ground_body=self.ground_body
-        )
-        print(f"Created joint: {joint}")
         if request["assemble"]:
             self.controller.solve_assembly(
                 require_feasible=True,
                 reference_body_id=request["reference_body_id"],
             )
+        else:
+            self.controller.on_topology_changed()
+        self.body_tree.update_joints_list(self.joints.values())
+        self.joint_renderer.render_joint(
+            joint, bodies=self.bodies, ground_body=self.ground_body
+        )
+        print(f"Created joint: {joint}")
+        evt_data = {
+            "name": joint.name,
+            "bodies": [int(joint.body1_id), int(joint.body2_id)],
+            "joint_type": joint.joint_type.name,
+            "created_by": joint.created_by,
+            "adjustments": list(joint.adjustments),
+        }
+        if joint.length is not None:
+            evt_data["length"] = float(joint.length)
+        self._emit_event(
+            "joint_created",
+            evt_data,
+            source="user",
+        )
 
     def _joint_frames_for_body(self, body_id: int):
         """List only frames owned by this joint endpoint's body."""
@@ -1992,7 +2814,8 @@ class MainWindow(QMainWindow):
             dialog = self.sender()
             if dialog is not None:
                 request = dialog.get_data()
-                if request["joint_type"] in AXIAL_JOINTS:
+                jtype = request["joint_type"]
+                if jtype in AXIAL_JOINTS:
                     world1.rotation_matrix = world1.rotation_matrix @ axis_alignment(request["axis1"])
                     world2.rotation_matrix = world2.rotation_matrix @ axis_alignment(request["axis2"])
                 flip_rotation = np.diag([1.0, -1.0, -1.0])
@@ -2000,6 +2823,20 @@ class MainWindow(QMainWindow):
                     world1.rotation_matrix = world1.rotation_matrix @ flip_rotation
                 if request["flip2"]:
                     world2.rotation_matrix = world2.rotation_matrix @ flip_rotation
+                if jtype == JointType.FIXED and request.get("offset") == "capture":
+                    world2 = Frame(
+                        np.array(world1.origin, dtype=float, copy=True),
+                        np.array(world1.rotation_matrix, dtype=float, copy=True),
+                        world2.name,
+                    )
+                else:
+                    world1, world2, _ = resolve_joint_markers(
+                        jtype,
+                        world1,
+                        world2,
+                        align=request.get("align", "auto"),
+                        model_size=self._model_size(),
+                    )
             self.joint_renderer.preview_attachments(world1, world2)
         except (TypeError, ValueError, AttributeError):
             self.joint_renderer.clear_preview()
@@ -2042,19 +2879,23 @@ class MainWindow(QMainWindow):
             # Maybe highlight it? JointRenderer doesn't support highlighting yet explicitly
             # beyond the normal rendering.
 
-    def on_joint_deleted(self, joint_name: str):
+    def on_joint_deleted(self, joint_name: str, source: str = "user"):
         """Handle joint deletion request"""
         if joint_name in self.joints:
             print(f"Deleting joint: {joint_name}")
+            joint = self.joints[joint_name]
             
-            # Confirm deletion
-            reply = QMessageBox.question(
-                self, 
-                "Confirm Deletion", 
-                f"Are you sure you want to delete joint '{joint_name}'?",
-                QMessageBox.Yes | QMessageBox.No, 
-                QMessageBox.No
-            )
+            # Confirm deletion (skip modal prompt for programmatic/agent calls)
+            if source == "agent":
+                reply = QMessageBox.Yes
+            else:
+                reply = QMessageBox.question(
+                    self, 
+                    "Confirm Deletion", 
+                    f"Are you sure you want to delete joint '{joint_name}'?",
+                    QMessageBox.Yes | QMessageBox.No, 
+                    QMessageBox.No
+                )
             
             if reply == QMessageBox.Yes:
                 self.joint_renderer.remove_joint(joint_name)
@@ -2066,6 +2907,16 @@ class MainWindow(QMainWindow):
                 # We can check by seeing if property panel is showing a joint with this name,
                 # but show_no_selection is safer/easier
                 self.property_panel.show_no_selection()
+                self._emit_event(
+                    "joint_deleted",
+                    {
+                        "name": joint_name,
+                        "bodies": [int(joint.body1_id), int(joint.body2_id)],
+                        "joint_type": joint.joint_type.name,
+                        "created_by": str(getattr(joint, "created_by", "user") or "user"),
+                    },
+                    source=source,
+                )
                 
                 print(f"Joint '{joint_name}' deleted.")
     

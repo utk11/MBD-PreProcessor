@@ -3,8 +3,8 @@ using Printf
 using Statistics
 using StaticArrays
 
-include(joinpath(@__DIR__, "..", "src", "SO3.jl"))
-using .SO3
+include(joinpath(@__DIR__, "..", "src", "Quat.jl"))
+using .Quat
 include(joinpath(@__DIR__, "..", "src", "Constraints.jl"))
 using .Constraints
 include(joinpath(@__DIR__, "..", "src", "LinearSolvers.jl"))
@@ -43,12 +43,12 @@ function bench_case(K::Int; h::Float64=1e-3, nsub::Int=10, n_trials::Int=15, wit
         for s in 2:(n_slots - 1)
             s1, s2 = s, s + 1
             mid = 0.5 * (ws.origin[s1] + ws.origin[s2])
-            m1_o = transpose(ws.rotation[s1]) * (mid - ws.origin[s1])
-            m1_R = transpose(ws.rotation[s1])
-            m2_o = transpose(ws.rotation[s2]) * (mid - ws.origin[s2])
-            m2_R = transpose(ws.rotation[s2])
+            m1_o = qrotate_inv(ws.quat[s1], mid - ws.origin[s1])
+            m1_q = qconj(ws.quat[s1])
+            m2_o = qrotate_inv(ws.quat[s2], mid - ws.origin[s2])
+            m2_q = qconj(ws.quat[s2])
             push!(elements, make_bushing(
-                s1, s2, m1_o, m2_o, m1_R, m2_R;
+                s1, s2, m1_o, m2_o, m1_q, m2_q;
                 kt=SVector(1e4, 1e4, 1e4), ct=SVector(10.0, 10.0, 10.0),
                 kr=SVector(100.0, 100.0, 100.0), cr=SVector(1.0, 1.0, 1.0),
             ))

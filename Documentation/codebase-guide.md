@@ -28,7 +28,10 @@ functions instead of line numbers, because line numbers shift.
 1. **Geometry and mass:** solid shapes give each body a volume, centre of mass
    and inertia tensor.
 2. **Configuration:** each body has a pose, a position *p* ∈ ℝ³ plus an
-   orientation *R* ∈ SO(3). The whole assembly is the product of all body poses.
+   orientation represented inside the solver as a unit quaternion
+   *q* = (w, x, y, z) ∈ ℝ⁴ (scalar first) subject to |q|² − 1 = 0. The GUI and
+   JSON boundary keep 3×3 rotation matrices and convert via Shepperd's method
+   (sign-canonical w ≥ 0).
 3. **Constraints:** each joint is a residual function *r(q)* that is zero
    exactly when the joint is satisfied.
 4. **Solving:** assembly is a nonlinear least-squares problem,
@@ -59,22 +62,28 @@ functions instead of line numbers, because line numbers shift.
 ## Level 2: models and data flow
 
 ### Maths
-- **Coordinates are full Cartesian**, with 6 unknowns per movable body and no
-  minimal (joint) coordinates. Every joint therefore touches at most two
-  bodies, so the Jacobian is sparse: block-structured with 6×6 blocks.
+- **Coordinates are full Cartesian**, with 7 unknowns per movable body
+  (p ∈ ℝ³, q ∈ ℝ⁴) plus one unit-norm constraint |q|² − 1 = 0 per movable body,
+  and no minimal (joint) coordinates. Every joint therefore touches at most two
+  bodies, so the Jacobian is sparse: block-structured with (row_count × 7)
+  joint blocks plus 1×4 norm blocks.
 - **Ground** is a fixed body with id `-1`. "Locked" bodies are also held fixed.
 - **Markers:** each joint stores a frame fixed in each body,
-  M₁ = T_body1⁻¹ · J_world, captured when the joint is created. In world
-  coordinates the frames are T_body·M. Every joint condition compares the two
-  marker frames.
+  M₁ = T_body1⁻¹ · J_world, captured when the joint is created. Inside the
+  solver, marker orientations are stored as unit quaternions (q_m1, q_m2). Every
+  joint condition compares the two world marker frames.
 - **Decomposition:** bodies that share no joint between movable unknowns form
   independent components. Each component is solved separately with its own
   smaller system.
-- **Assembly problem:** min Σ_joints w²‖r_j(q)‖², with joint weight w = 10³.
-- **Drag problem:** min w²‖r(q)‖² + k‖p_drag − p_target‖², plus optionally an
-  orientation term. Here k is the pin weight, 100 by default for drags.
-- **Rank analysis:** DOF = 6·n_movable − rank(J). A joint is redundant if
-  removing its rows leaves the rank unchanged.
+- **Assembly problem:** min Σ_joints w²‖r_j(p, q)‖² + Σ_bodies w²(|q_b|² − 1)²,
+  with joint weight w = 10³.
+- **Drag problem:** the same constraint objective plus k‖p_drag − p_target‖²
+  (and optionally k‖vec(conj(q_target) ⊗ q_drag)‖²). Here k is the pin weight,
+  100 by default for drags.
+- **Rank analysis:** DOF = 7·n_movable − rank(J), where J includes both the
+  exact-row joint constraints and the n_movable unit-norm rows. A joint is
+  redundant if removing its rows (while keeping the norm rows) leaves the rank
+  unchanged.
 
 ### Software: one drag tick from start to finish
 1. `viewer_3d.SelectableViewer3d.mouseMoveEvent` passes the cursor to
@@ -115,16 +124,18 @@ For each component, starting with λ = 10⁻³:
 2. Stop if max|r| < tol, the pin has settled, and the step is tiny.
 3. Solve the Marquardt-damped normal equations
    (JᵀJ + λ·diag(max(diag JᵀJ, 10⁻⁶))) δ = −Jᵀr.
-4. When dragging, scale δ down so no body rotates more than 0.1 rad per step.
-   This keeps the linkage on its current branch.
-5. Apply a trial step to every movable body:
-   p ← p + δp, R ← exp([δω]ₓ)·R, then re-orthonormalize R.
+4. When dragging, scale δ down so no body rotates more than 0.1 rad per step
+   (2‖δq‖ ≤ 0.1). This keeps the linkage on its current branch.
+5. Apply an additive trial step to every movable body:
+   p ← p + δp, q ← q + δq. No exponential map or SVD projection is used; the
+   unit-norm constraint row |q|² − 1 = 0 drives |q| → 1 during the solve.
 6. When dragging, run a **correction**: up to 5 Gauss-Newton steps on the
-   joint residual alone, with λ = 10⁻⁹. This pulls the trial pose back onto the
-   constraint manifold.
+   joint + unit-norm residuals alone, with λ = 10⁻⁹. This pulls the trial pose
+   back onto the constraint manifold.
 7. Accept the step if the weighted norm did not grow, and set λ ← λ/2.
    Otherwise reject it and set λ ← 4λ, capped at 10⁶.
-8. Optionally, after the solve: run the SVD rank analysis to get DOF and
+8. After the loop finishes, renormalize each body quaternion q ← q / ‖q‖ to
+   machine precision, and optionally run the SVD rank analysis to get DOF and
    redundant joints.
 
 ### Software: module map
@@ -133,7 +144,7 @@ For each component, starting with λ = 10⁻³:
 | Joint data and markers | `data_structures.Joint`, `kinematics/markers.py`, `joint_factory.py` | — |
 | Packing and partitioning | `kinematics/prepared.py` (`prepare`, `ComponentPlan`, `PreparedModel`), `kinematics/graph.py` | `Server.jl` parses into `PreparedModelJL` / `ComponentPlanJL` |
 | Session and caching | `kinematics/solver.py` (`KinematicSolver`, upload keyed by signature) | `Server.jl`: a `sessions` dict of `(model, workspace)` |
-| Residual and Jacobian | — | `Constraints.jl` (`joint_residual_delta`, `evaluate_joint_ad`), `SO3.jl` |
+| Residual and Jacobian | — | `Constraints.jl` (`joint_residual_delta`, `evaluate_joint_ad`), `Quat.jl` |
 | Assembly of J | — | `Engine.jl` (`assemble_dense!`, `assemble_sparse!` plus `SparsePlanCache`) |
 | Linear solve | — | `LinearSolvers.jl` (`solve_dense_damped!`, `solve_sparse_damped!` plus `SparseNormalCache`) |
 | LM, drag, diagnostics | — | `Engine.jl` (`_solve_plan!`, `_correct_drag_trial!`, `_analyze_plan`, `solve_assembly!`, `solve_drag!`, `diagnose_model!`) |
@@ -145,33 +156,41 @@ For each component, starting with λ = 10⁻³:
 ## Level 4: formulas and functions
 
 ### Maths: joint residuals (`Constraints.joint_residual_delta`)
-Notation: marker frames in world coordinates are (o₁, R₁) and (o₂, R₂). The
-joint axis in marker coordinates is `axis`, so a₁ = R₁·axis and a₂ = R₂·axis.
-Each joint has 6 padded rows.
+Notation: world marker origins are o₁ = p₁ + rotate(q₁, m₁), o₂ = p₂ + rotate(q₂, m₂)
+where rotate(q, v) = (w² − u·u)v + 2(u·v)u + 2w(u × v) (valid for non-unit q
+during iteration). World marker orientations are q_m1 = q₁ ⊗ m₁_q and
+q_m2 = q₂ ⊗ m₂_q, and the relative quaternion is q_rel = conj(q_m1) ⊗ q_m2.
+For an arbitrary unit joint axis `a` in marker-1 coordinates, `(e₁, e₂)` is a
+right-handed orthonormal basis perpendicular to `a`, and R₁e = rotate(q_m1, e).
+Each joint uses its exact minimal row count (no padded rows), plus one unit-norm
+row `q·q − 1 = 0` per movable body:
 
-| Joint | Position rows | Orientation rows | Unconstrained motion |
-|---|---|---|---|
-| Fixed | o₁ − o₂ | log(R₂R₁ᵀ) | none |
-| Revolute | o₁ − o₂ | a₁ × a₂ | rotation about a |
-| Prismatic | a₁ × (o₂ − o₁) | log(R₂R₁ᵀ) | translation along a |
-| Cylindrical | a₁ × (o₂ − o₁) | a₁ × a₂ | rotation about a and translation along a |
-| Spherical | o₁ − o₂ | (3 rows, unused) | all rotation |
+| Joint | Rows | Position rows | Orientation rows | Unconstrained motion |
+|---|---|---|---|---|
+| Fixed | 6 | o₁ − o₂ (3) | vec(q_rel) (3) | none |
+| Revolute | 5 | o₁ − o₂ (3) | vec(q_rel)·e₁, vec(q_rel)·e₂ (2) | rotation about a |
+| Prismatic | 5 | (o₂ − o₁)·(R₁e₁), (o₂ − o₁)·(R₁e₂) (2) | vec(q_rel) (3) | translation along a |
+| Cylindrical | 4 | (o₂ − o₁)·(R₁e₁), (o₂ − o₁)·(R₁e₂) (2) | vec(q_rel)·e₁, vec(q_rel)·e₂ (2) | rotation about a and translation along a |
+| Spherical | 3 | o₁ − o₂ (3) | — | all rotation |
+| Planar | 3 | (o₂ − o₁)·(R₁a) (1) | vec(q_rel)·e₁, vec(q_rel)·e₂ (2) | 2 in-plane translations + rotation about a |
+| Distance | 1 | ((o₂ − o₁)·(o₂ − o₁) − L²) / (2L) (1) | — | 5 DOF (sphere of radius L > 0 + free rotation) |
 
-- **Tangent parametrisation:** the Jacobian is taken with respect to a 12-vector
-  δ = [δp₁, δω₁, δp₂, δω₂] using a *left (world-frame)* increment,
-  R' = exp([δω]ₓ)R. The Jacobian is ∂r/∂δ evaluated at δ = 0.
-- **exp and log on SO(3):** `exp_so3` is Rodrigues' formula. `log_so3` returns
-  θ/(2 sin θ)·vee(R − Rᵀ), the rotation vector.
+- **Additive coordinate parametrisation:** the Jacobian is taken with respect
+  to the 14-vector δ = [δp₁(3), δq₁(4), δp₂(3), δq₂(4)] using additive updates
+  p' = p + δp, q' = q + δq. The Jacobian is ∂r/∂δ evaluated at δ = 0.
+- **Smoothness through 180°:** `vec(q_rel) = 0` has only the identity rotation
+  as a solution (q and −q represent the same rotation) and is polynomial in q,
+  so no `exp`/`log` or near-π special branch is needed.
 - **Pin residual (`_write_pin!`):** √k·(p − p*). With orientation pinned, it
-  adds √k·log(R*Rᵀ).
+  adds √k·vec(conj(q*) ⊗ q), whose 3×4 Jacobian w.r.t. q is constant in q*.
 
 ### Software: what runs per call
 - **`evaluate_joint_ad`:** calls `ForwardDiff.jacobian` on a closure over the
-  12-vector δ and returns (r, J₁, J₂) as `SMatrix{6,6}`. It allocates nothing
-  (checked in `test_ad_bricks.jl`).
-- **`evaluate_plan!`:** loops over the component's joints. It writes each
-  residual into a packed vector and each 6×6 block into `ws.blocks1` /
-  `ws.blocks2`, indexed by global joint.
+  14-vector δ and returns (r, J₁, J₂) as `SVector{6}` and `SMatrix{6,7}`. It
+  allocates nothing (checked in `test_ad_bricks.jl`).
+- **`evaluate_plan!`:** loops over the component's joints, writing exact row
+  counts into `ws.residual` and 6×7 blocks into `ws.blocks1` / `ws.blocks2`,
+  followed by one norm residual `q·q − 1` per movable body.
 - **Scatter:** `ComponentPlan.scatter_col[local, endpoint]` is the column offset
   of each body in J, or −1 if the body is fixed. `row_offset` and `row_counts`
   place each joint's rows.
@@ -198,27 +217,45 @@ Each joint has 6 padded rows.
 ## Level 5: numerical details, conventions and known issues
 
 ### Maths
-- **Padded rows are rank-deficient by design.** a₁ × a₂ has 3 rows but only
-  rank 2, so a revolute joint has 6 rows and rank 5, and a cylindrical joint has
-  rank 4. The LM damping absorbs this, and the DOF count uses the SVD rank, not
-  the row count. This matters for dynamics: the KKT system needs either a
-  regularized or rank-revealing solve, or a minimal 2-row parametrization such
-  as two perpendicular vectors b₁, b₂ with rows b·a₂ = 0.
-- **Axis flips:** a₁ × a₂ = 0 also holds when a₁ = −a₂. A flipped marker gives a
-  valid but mirrored assembly. The joint dialog has a flip control for this.
+- **Exact minimal joint rows (no padded rows).** Each joint contributes its
+  exact number of independent constraints (6, 5, 5, 4, 3, 3, or 1), and each movable
+  body contributes one unit-norm row `|q|² − 1 = 0`. A single revolute joint
+  therefore has full row rank (5 joint + 1 norm = 6 rows on 7 unknowns, DOF = 1,
+  no redundant rows). Closed loops (such as a planar four-bar in 3D) can still
+  have geometric overconstraints, which LM damping and SVD rank analysis handle.
+- **Creation-time marker resolution (`core/joint_factory.py::resolve_joint_markers`):**
+  Because user frames (`document.frames`) are never mutated and solver equations
+  are sign-sensitive (`a₁ = +a₂`), `make_joint` resolves marker 2 in world space
+  at creation time (when `align="auto"`, default):
+  1. *Z sign* (REVOLUTE, CYLINDRICAL, PRISMATIC, FIXED, PLANAR): if `z₁·z₂ < 0`,
+     rotate marker 2 by 180° about its own X axis.
+  2. *X reference* (FIXED, PRISMATIC, REVOLUTE, CYLINDRICAL): if `z₁` and `z₂`
+     are parallel within 1°, rotate marker 2 about its Z so `x₂` matches the
+     normalised projection of `x₁` onto marker 2's XY plane (eliminating 90°
+     twists near the world-X projection threshold).
+  3. *Axial shift* (REVOLUTE, FIXED): if the two Z axes are collinear within
+     `max(1e-5 m, 1e-3 * model_size)`, shift marker 2's origin along its own Z
+     to the point nearest marker 1's origin (preventing pin/hole centroid height
+     mismatch from pulling assembled bodies). Never shifts non-collinear axes.
+  Passing `align="none"` disables all three rules. For FIXED joints,
+  `offset="capture"` sets marker 2 to marker 1's current world pose expressed in
+  body 2 so the joint is satisfied exactly at creation regardless of separation.
+  For backward compatibility with existing `.mbdp` files whose captured
+  revolute/cylindrical markers have `z₁·z₂ < 0` at the initial pose, `prepared.py`
+  still rotates `marker2_R` by 180° about its X axis in the packed solver array
+  without modifying the saved `Joint`.
 - **Branch tracking:** a closed loop such as a four-bar or the strandbeest has
-  several assembly branches. The 0.1 rad rotation clamp and the per-tick warm
-  start keep a drag on its current branch.
-- **AD-safe special cases:** `exp_so3` switches to a Taylor series when θ² is
-  below 10⁻¹². `log_so3` uses a Taylor series near θ = 0, where cos θ > 1 − 10⁻⁶,
-  and an axis-extraction branch near θ = π. Without them ForwardDiff produces
-  NaN or infinite derivatives.
-- **Drift:** after every increment the rotation is re-orthonormalized with an
-  SVD (`project_to_so3`), so poses stay on SO(3) exactly rather than only
-  approximately.
-- **Weights set the conditioning:** joints use w = 10³ and the pin uses k = 100
-  for drags. The initial λ is scaled by k/w², so the pin acts as a soft
-  preference and the joints act as near-hard constraints.
+  several assembly branches. The 0.1 rad rotation clamp (`2‖δq‖ ≤ 0.1`) and the
+  per-tick warm start keep a drag on its current branch.
+- **No AD special branches:** all joint residuals and `qrotate` are pure
+  polynomials in `p` and `q`, smooth everywhere including at 180°, so ForwardDiff
+  never hits trigonometric singularities.
+- **Unit-norm enforcement:** the constraint row `|q|² − 1 = 0` drives `|q| → 1`
+  during LM iterations, and each body quaternion is renormalized (`q / ‖q‖`) to
+  machine precision once the solve finishes. No SVD projection is needed.
+- **Weights set the conditioning:** joints and norm rows use w = 10³ and the
+  pin uses k = 100 for drags. The initial λ is scaled by k/w², so the pin acts
+  as a soft preference and the joints + norm rows act as near-hard constraints.
 
 ### Software
 - **Hot spots in the real drag benchmark** (strandbeest, dense, 12 ms median,
@@ -240,9 +277,6 @@ Each joint has 6 padded rows.
   with a lock.
 - **Stale text and known gaps:**
   - `solve_scheduler.py`'s docstring still says "JAX session".
-  - The README still describes JAX and four linear methods.
-  - The README lists Universal and Planar joints, but `JointType` and the solver
-    support only Fixed, Revolute, Prismatic, Cylindrical and Spherical.
   - The Python tests `test_kinematics`, `test_linear_methods`,
     `test_architecture`, `test_refactor_regressions` and `test_solver_selection`
     still import modules from the removed JAX engine. `test_joint_renderer`
@@ -258,8 +292,8 @@ Each joint has 6 padded rows.
 ---
 
 ## Suggested reading order
-1. **Maths path:** `SO3.jl`, then `Constraints.jl`, then `_solve_plan!` in
-   `Engine.jl`, then `LinearSolvers.jl`, then `_analyze_plan`.
+1. **Maths path:** `Quat.jl`, then `Constraints.jl`, then `_solve_plan!` in
+   `Engine.jl`, then `LinearSolvers.jl`, then `_analyze_plan!`.
 2. **Software path:** `main.py` `MainWindow` (skim the menus), then
    `application_controller.py`, then `solve_scheduler.py`, then
    `kinematics/solver.py`, then `prepared.py`, then `julia_client.py`, then

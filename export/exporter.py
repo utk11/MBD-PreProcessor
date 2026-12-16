@@ -217,7 +217,9 @@ class AssemblyExporter:
             "body2_id": joint.body2_id,
             "body2_name": body2.name if body2 else "Unknown",
         }
-        
+        if getattr(joint, "length", None) is not None:
+            joint_data["length_m"] = float(joint.length)  # DISTANCE joints
+
         # Add motor information if motorized
         if joint.is_motorized:
             joint_data["motorized"] = True

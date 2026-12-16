@@ -219,7 +219,7 @@ class KinematicSolver:
             started = time.perf_counter()
             trace = PhaseTrace(enabled=bool(request.trace))
             try:
-                model = self._ensure_model(trace, request.stamp)
+                model = self._ensure_model(trace, request.stamp, request.poses)
                 self._ensure_uploaded(model)
             except ValueError as exc:
                 return self._invalid(f"Invalid model: {exc}", request.stamp, trace)
@@ -312,18 +312,38 @@ class KinematicSolver:
                 ]
         return out
 
-    def _ensure_model(self, trace: PhaseTrace, stamp: Optional[RevisionStamp]):
+    def _body_rotations(self, pose_map=None) -> Dict[int, np.ndarray]:
+        rot_map: Dict[int, np.ndarray] = {}
+        if pose_map is not None:
+            for bid, pair in pose_map.items():
+                rot_map[int(bid)] = np.asarray(pair[1], dtype=np.float64)
+            return rot_map
+        for b in self.bodies:
+            bid = int(b.id)
+            pose = self.state.get_body_pose(bid) if self.state is not None else None
+            if pose is not None:
+                rot_map[bid] = np.asarray(pose.rotation_matrix, dtype=np.float64)
+            elif getattr(b, "local_frame", None) is not None and b.local_frame.rotation_matrix is not None:
+                rot_map[bid] = np.asarray(b.local_frame.rotation_matrix, dtype=np.float64)
+        return rot_map
+
+    def _ensure_model(self, trace: PhaseTrace, stamp: Optional[RevisionStamp], pose_map=None):
         use_revisions = stamp is not None and stamp.use_revisions
         if use_revisions:
             if self._model is None or stamp.topology_revision != self._topology_revision:
                 trace.stale_model = self._model is not None
-                self._model = self._prepare()
+                self._model = self._prepare(pose_map)
                 self._uploaded_key = None
                 self._topology_revision = stamp.topology_revision
                 self._marker_revision = stamp.marker_revision
             elif stamp.marker_revision != self._marker_revision:
                 trace.stale_model = True
-                self._model = refresh_constants(self._model, self.joints)
+                self._model = refresh_constants(
+                    self._model,
+                    self.joints,
+                    body_rotations=self._body_rotations(pose_map),
+                    ground_rotation=self.ground_pose[1],
+                )
                 self._uploaded_key = None
                 self._marker_revision = stamp.marker_revision
             return self._model
@@ -347,15 +367,20 @@ class KinematicSolver:
         if self._model is None or struct != self._model.structural_signature:
             if self._model is not None:
                 trace.stale_model = True
-            self._model = self._prepare()
+            self._model = self._prepare(pose_map)
             self._uploaded_key = None
         elif const != self._model.constant_signature:
             trace.stale_model = True
-            self._model = refresh_constants(self._model, self.joints)
+            self._model = refresh_constants(
+                self._model,
+                self.joints,
+                body_rotations=self._body_rotations(pose_map),
+                ground_rotation=self.ground_pose[1],
+            )
             self._uploaded_key = None
         return self._model
 
-    def _prepare(self):
+    def _prepare(self, pose_map=None):
         return prepare(
             self.bodies,
             self.joints,
@@ -363,6 +388,8 @@ class KinematicSolver:
             ground_id=self.ground_id,
             formulation_version=self.formulation_version,
             grouping=self.grouping,
+            body_rotations=self._body_rotations(pose_map),
+            ground_rotation=self.ground_pose[1],
         )
 
     def _ensure_uploaded(self, model) -> None:
@@ -453,7 +480,7 @@ class KinematicSolver:
         trace = PhaseTrace(enabled=trace_enabled)
         try:
             with trace.phase("prepare"):
-                model = self._ensure_model(trace, stamp)
+                model = self._ensure_model(trace, stamp, pose_map)
                 self._ensure_uploaded(model)
         except ValueError as exc:
             return self._invalid(f"Invalid model: {exc}", stamp, trace)
@@ -498,7 +525,7 @@ class KinematicSolver:
         trace = PhaseTrace(enabled=trace_enabled)
         try:
             with trace.phase("prepare"):
-                model = self._ensure_model(trace, stamp)
+                model = self._ensure_model(trace, stamp, pose_map)
                 self._ensure_uploaded(model)
         except ValueError as exc:
             return self._invalid(f"Invalid model: {exc}", stamp, trace)
@@ -533,7 +560,7 @@ class KinematicSolver:
         trace = PhaseTrace(enabled=bool(request.trace))
         try:
             with trace.phase("prepare"):
-                model = self._ensure_model(trace, request.stamp)
+                model = self._ensure_model(trace, request.stamp, request.poses)
                 self._ensure_uploaded(model)
         except ValueError as exc:
             return self._invalid(f"Invalid model: {exc}", request.stamp, trace)

@@ -31,10 +31,10 @@ class FrameRenderer:
         self.unit_scale = 1.0  # Scale factor (Meters per Model Unit)
         
         # Default axis parameters
-        self.axis_length = 0.005  # Will be scaled based on model size
-        self.axis_radius = 0.0001  # Cylinder radius
-        self.arrow_length = 0.00075  # Cone length
-        self.arrow_radius = 0.00025  # Cone base radius
+        self.axis_length = 0.0025  # Will be scaled based on model size
+        self.axis_radius = 0.00005  # Cylinder radius
+        self.arrow_length = 0.000375  # Cone length
+        self.arrow_radius = 0.000125  # Cone base radius
         
         print("FrameRenderer initialized")
     

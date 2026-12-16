@@ -34,7 +34,7 @@ Velocity-level semi-implicit Euler dynamics with constraint impulse projection, 
 
 - **CAD Import & Mass Properties**: Load `.step` / `.stp` assemblies via `pythonocc-core`, extract individual rigid bodies, and automatically compute volume, center of mass, inertia tensors, and convex hulls in SI units.
 - **Interactive 3D Viewport**: Pan, rotate, zoom, snap to standard orthographic/isometric views, and pick bodies, faces, edges, or vertices directly on the CAD geometry.
-- **Two-Frame Kinematic Joints**: Attach reference frames to geometric features and define **Fixed**, **Revolute**, **Prismatic**, **Cylindrical**, **Spherical**, **Universal**, and **Planar** joints with automatic DOF and redundancy diagnostics.
+- **Two-Frame Kinematic Joints**: Attach reference frames to geometric features and define **Fixed** (coincident or captured relative offset), **Revolute**, **Prismatic**, **Cylindrical**, **Spherical**, **Planar**, and **Distance** joints with creation-time marker auto-alignment (resolving opposing Z normals, X twists, and collinear axial offsets without mutating user frames), plus automatic DOF and redundancy diagnostics.
 - **Interactive Constrained Dragging & Assembly Solving**: Drag any body in 3D space while the solver maintains all joint constraints; choose between **Dense** and **Sparse (CHOLMOD)** linear solvers.
 - **Real-Time Forward Dynamics**: Simulate constrained Newton–Euler dynamics under gravity and external loads with live playback controls, energy/constraint drift tracking, and configurable time step, rate, and damping.
 - **Compliant Force Elements & Loads**: Add **Translational Spring-Dampers (TSDA)**, **Torsional Spring-Dampers (RSDA)**, **6-DOF Bushings**, external **Forces/Torques**, and **Motors**.
@@ -104,6 +104,19 @@ python main.py --enable-mcp
 ```
 See [Documentation/mcp-control.md](Documentation/mcp-control.md) for MCP client setup and the full tool list.
 
+### Collaborating with an agent
+
+When working alongside an AI agent over MCP, you can point at geometry for each other instead of trading raw face/edge indices:
+
+1. **You point, the agent sees**: In **Face**, **Edge**, or **Vertex** selection mode, click a feature to select it or **Shift/Ctrl+click** to build an ordered multi-pick selection (press **Esc** or click **Clear Selection** to reset). The agent calls `get_user_selection` to read the picked features and their world-space geometry descriptors (radii, axes, normals, endpoints), `clear_user_selection` to clear them, or `create_frame_from_selection` to attach a frame directly to a pick.
+2. **The agent points, asks, and proposes**: The agent can call `highlight` (with an optional 3D text label and color) and `clear_highlights` to point at geometry without disturbing your selection, `request_pick` to show a non-modal yellow prompt banner asking you to click one or more features (polled via `get_operation`), and `propose_joint` / `list_proposals` / `withdraw_proposal` to render semi-transparent ghost joint previews (using the same creation-time marker resolver that Accept uses) with **Accept / Reject** controls and any marker auto-alignment adjustments shown in the **Proposals** panel.
+3. **Automatic joint suggestions & provenance**: The agent can run `suggest_joints` to detect mating geometry (coaxial cylinders → `REVOLUTE`/`CYLINDRICAL`, concentric spheres → `SPHERICAL`, coplanar opposing planes → `PLANAR`) and `propose_suggestions` to turn chosen candidates into GUI proposals for review. Every frame and joint records `created_by` (`"user"`, `"agent"`, or `"agent-proposed"`), exposed in `get_state` and persisted in `.mbdp` project files.
+4. **Live event stream (reactive agent loop)**: The app records user and solver activity (`selection_changed`, `pick_completed`/`pick_cancelled`, `proposal_accepted`/`proposal_rejected`/`proposal_withdrawn`, `joint_created`/`joint_deleted`, `frame_created`/`frame_deleted`, `body_selected`, `drag_finished`, `solve_finished`, `model_loaded`, `selection_mode_changed`) in a monotonic event log. An MCP agent reads `latest_event_seq` from `get_state` and loops on `wait_for_events(since=latest_event_seq)` (or polls `get_events` immediately without blocking the GUI), updating `since = result["latest_seq"]` after each batch. For CLI agents that cannot hold a long-running MCP tool call, run the standalone watcher script instead:
+   ```bash
+   python tools/watch_events.py --since <seq> --timeout 1800 --settle 1.5
+   ```
+   The watcher ignores `source="agent"` events by default (pass `--include-agent` to keep them), batches rapid Shift-clicks during the settle window, returns immediately on `pick_completed`/`pick_cancelled`/`proposal_*`, and prints a single JSON object `{events, latest_seq}` to stdout.
+
 ---
 
 ## Project Structure
@@ -129,7 +142,7 @@ See [Documentation/mcp-control.md](Documentation/mcp-control.md) for MCP client 
 │   │   ├── Dynamics.jl          # Semi-implicit Euler + impulse projection
 │   │   ├── ForceElements.jl     # Spring-damper & bushing force evaluation
 │   │   ├── LinearSolvers.jl     # Dense & reusable sparse CHOLMOD solvers
-│   │   └── SO3.jl               # SO(3) exponential/logarithm maps
+│   │   └── Quat.jl              # Unit-quaternion algebra & Shepperd conversion
 │   ├── test/                    # Julia unit & allocation tests
 │   └── bench/                   # Julia solver benchmarks
 ├── gui/                         # PySide6 UI, 3D viewer & controllers

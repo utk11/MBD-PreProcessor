@@ -201,7 +201,7 @@ class ControlTests(unittest.TestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    self.assertEqual(len(tools.tools), 27)
+                    self.assertEqual(len(tools.tools), 40)
                     state = await session.call_tool("get_state", {})
                     self.assertFalse(state.isError)
                     self.assertEqual(json.loads(state.content[0].text)["bodies"][0]["id"], 1)

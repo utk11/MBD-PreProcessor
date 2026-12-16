@@ -5,7 +5,7 @@ Increment 27: Vertex Selection
 """
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel, QGroupBox, QScrollArea, QSizePolicy,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QGroupBox, QScrollArea, QSizePolicy,
     QFormLayout, QFrame, QCheckBox, QTextEdit, QComboBox, QPushButton, QDoubleSpinBox,
 )
 from PySide6.QtCore import Qt, Signal
@@ -62,6 +62,13 @@ class PropertyPanel(QWidget):
     # Signal emitted when contact detection is toggled
     contact_detection_changed = Signal(int, bool)  # body_id, contact_enabled
 
+    # Signal emitted when user clicks "Clear Selection"
+    clear_selection_requested = Signal()
+
+    # Signals emitted when user accepts or rejects an agent joint proposal
+    proposal_accepted = Signal(str)  # proposal_id
+    proposal_rejected = Signal(str)  # proposal_id
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._editing_enabled = True
@@ -109,6 +116,13 @@ class PropertyPanel(QWidget):
         self.all_frames_visible_checkbox.setChecked(True)
         self.all_frames_visible_checkbox.clicked.connect(self._on_all_frames_visibility_toggled)
         mode_layout.addRow(self.all_frames_visible_checkbox)
+
+        # Multi-pick selection count and Clear Selection button
+        self.selection_count_label = QLabel("0 items selected")
+        self.clear_selection_button = QPushButton("Clear Selection")
+        self.clear_selection_button.setEnabled(False)
+        self.clear_selection_button.clicked.connect(self.clear_selection_requested.emit)
+        mode_layout.addRow(self.selection_count_label, self.clear_selection_button)
         
         mode_group = QGroupBox("Selection")
         mode_group.setLayout(mode_layout)
@@ -432,6 +446,13 @@ class PropertyPanel(QWidget):
         
         self.viz_group.setLayout(viz_layout)
         layout.addWidget(self.viz_group)
+
+        # Create agent proposals group (shown when pending proposals exist)
+        self.proposals_group = QGroupBox("Proposals")
+        self.proposals_layout = QVBoxLayout()
+        self.proposals_group.setLayout(self.proposals_layout)
+        self.proposals_group.setVisible(False)
+        layout.addWidget(self.proposals_group)
         
         # Add stretch to push everything to the top
         layout.addStretch()
@@ -441,6 +462,65 @@ class PropertyPanel(QWidget):
         
         print("Property panel initialized")
     
+    def set_user_selection_count(self, count: int):
+        """Update the multi-pick selection counter and Clear Selection button."""
+        n = int(count)
+        label = "1 item selected" if n == 1 else f"{n} items selected"
+        self.selection_count_label.setText(label)
+        self.clear_selection_button.setEnabled(n > 0)
+
+    def update_proposals(self, proposals: list):
+        """Rebuild the Proposals section for all pending proposals."""
+        while self.proposals_layout.count():
+            item = self.proposals_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        pending = [p for p in proposals if p.get("status") == "pending"]
+        self.proposals_group.setVisible(bool(pending))
+        for prop in pending:
+            card = QFrame()
+            card.setFrameShape(QFrame.StyledPanel)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(6, 6, 6, 6)
+
+            title = QLabel(
+                f"<b>{prop['name']}</b> ({prop['joint_type']}): "
+                f"Body {prop['body1_id']} ↔ Body {prop['body2_id']}"
+            )
+            title.setWordWrap(True)
+            card_layout.addWidget(title)
+
+            rationale = prop.get("rationale") or ""
+            if rationale:
+                rat_label = QLabel(rationale)
+                rat_label.setWordWrap(True)
+                rat_label.setStyleSheet("color: #444; font-size: 9pt;")
+                card_layout.addWidget(rat_label)
+
+            adjustments = prop.get("adjustments") or []
+            if adjustments:
+                adj_text = "Auto-align: " + "; ".join(
+                    str(a.get("detail", a.get("kind", ""))) for a in adjustments
+                )
+                adj_label = QLabel(adj_text)
+                adj_label.setWordWrap(True)
+                adj_label.setStyleSheet("color: #3a5a8c; font-size: 8.5pt;")
+                card_layout.addWidget(adj_label)
+
+            btn_row = QHBoxLayout()
+            accept_btn = QPushButton("Accept")
+            reject_btn = QPushButton("Reject")
+            pid = prop["id"]
+            accept_btn.clicked.connect(lambda _=False, p=pid: self.proposal_accepted.emit(p))
+            reject_btn.clicked.connect(lambda _=False, p=pid: self.proposal_rejected.emit(p))
+            btn_row.addWidget(accept_btn)
+            btn_row.addWidget(reject_btn)
+            card_layout.addLayout(btn_row)
+
+            self.proposals_layout.addWidget(card)
+
     def get_selection_mode(self) -> str:
         """Get the current selection mode"""
         return self.mode_dropdown.currentText()
