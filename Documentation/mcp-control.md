@@ -1,114 +1,94 @@
-# Application control through MCP
+# Application Control through MCP
 
-This server controls the running MBD PreProcessor through its application
-commands. It does not automate mouse clicks or execute arbitrary Python.
+`mcp_server.py` exposes the running MBD-PreProcessor over the Model Context Protocol (MCP) stdio transport. It drives the live application through its own command layer (`gui/control_bridge.py`) without simulating mouse clicks or executing arbitrary Python.
 
-## Start the application
+## Start the Application
 
-From the repository directory in PowerShell:
+Start the GUI with the local control bridge enabled:
 
-```powershell
-& 'C:\miniconda\envs\mbd_preproc\python.exe' -B main.py --enable-mcp
+```bash
+python -B main.py --enable-mcp
 ```
 
-Control is disabled during ordinary `main.py` startup. The extra flag opens
-an OS-local socket named `mbd-preprocessor`, restricted to the current user.
-There is no network port. A second application cannot take over that socket.
-For multiple instances, use distinct `--control-socket` names in both the GUI
-launch command and the MCP server arguments.
+Control is disabled during ordinary `main.py` startup. Passing `--enable-mcp` opens an OS-local socket named `mbd-preprocessor` restricted to the current user (no network port). For multiple instances, pass a matching `--control-socket <name>` to both `main.py` and `mcp_server.py`.
 
-The installed SDK lives in `.venv-mcp`, an isolated virtual environment that
-inherits the app environment's Qt packages. To recreate it on another machine:
+Install the optional MCP SDK into your environment (or an isolated venv inheriting system site packages):
 
-```powershell
-& 'C:\miniconda\envs\mbd_preproc\python.exe' -m venv --system-site-packages .venv-mcp
-& '.\.venv-mcp\Scripts\python.exe' -m pip install -r requirements-mcp.txt
+```bash
+pip install -r requirements-mcp.txt
 ```
 
-## Connect Codex
+## MCP Client Configuration
 
-The installed project-scoped `.codex/config.toml` is local and Git-ignored
-because it contains machine-specific paths. It uses these values. Paths are absolute so
-the server also works when the client starts in another directory:
+Configure your local MCP client to launch `mcp_server.py` over stdio using the Python interpreter that has both `PySide6` and `mcp` installed:
 
 ```toml
 [mcp_servers.mbd_preprocessor]
-command = 'C:/Users/Utkarsh Kulkarni/Documents/Pre_processor/MBD-PreProcessor/.venv-mcp/Scripts/python.exe'
-args = ['-B', 'C:/Users/Utkarsh Kulkarni/Documents/Pre_processor/MBD-PreProcessor/mcp_server.py']
-cwd = 'C:/Users/Utkarsh Kulkarni/Documents/Pre_processor/MBD-PreProcessor'
+command = "/path/to/python"
+args = ["-B", "/path/to/MBD-PreProcessor/mcp_server.py"]
+cwd = "/path/to/MBD-PreProcessor"
 startup_timeout_sec = 20
 tool_timeout_sec = 20
 ```
 
-Codex supports project-scoped `.codex/config.toml` MCP configuration, as
-described in the [official configuration documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
-Reopen the project or restart the client to discover the new tools. The GUI
-must be started with control enabled before calling a tool. The MCP process
-can initialize and list its tools even while the GUI is closed; tool calls
-then return an application-unavailable error.
+The GUI must be started with `--enable-mcp` before calling tools. Application logs remain in the GUI process; MCP stdout carries protocol messages only.
 
-Other local MCP clients can start the same executable and script over stdio.
-The implementation uses the [official Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)
-and the standard [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
-Application logs remain in the GUI process. MCP stdout contains protocol
-messages only.
+## Available Tools
 
-## Tools
-
+### Inspection & Telemetry
 | Tool | Behavior |
 | --- | --- |
-| `get_state` | Body poses, body settings, joints, stored frame coordinates, load names, and activity |
-| `get_operation` | Completion, failure, supersession, and numerical results for a returned operation ID |
-| `load_step` | Import a STEP file and replace the document after successful import |
-| `load_project` | Restore a `.mbdp` project; preserve the open document on restoration failure |
-| `save_project` | Save `.mbdp`; existing destinations require explicit `overwrite=true` |
-| `solve_assembly` | Solve using the existing JAX worker and commit a current, finite result |
-| `move_body` | Request an absolute origin in world meters through the normal constrained drag path |
-| `select_body` | Select and highlight a body |
+| `get_state` | Live body poses (meters), visibility, joints, frames, loads, and solver/import activity |
+| `get_operation` | Status (`pending`, `running`, `completed`, `failed`, `superseded`) and numerical results for an operation ID |
+| `get_body_features` | Extracted CAD faces (cylinders, planes, radii, axes, centers in meters) for a body |
+| `get_solve_log` | Timing and numerical telemetry for kinematic solves and drags |
+| `clear_solve_log` | Clear accumulated solve/drag telemetry |
+
+### Documents, Bodies & Viewport
+| Tool | Behavior |
+| --- | --- |
+| `load_step` | Import a STEP file and replace the current document |
+| `load_project` | Restore a `.mbdp` project (preserves the current document on failure) |
+| `save_project` | Save a `.mbdp` project (existing files require `overwrite=true`) |
+| `select_body` | Select and highlight a body in the 3D viewer |
 | `set_body_visibility` | Show or hide a body |
-| `set_camera` | Set a named view, optionally fitting the assembly |
-| `capture_view` | Return a PNG of the CAD viewport as MCP image content |
+| `set_camera` | Snap to `top`, `bottom`, `front`, `back`, `left`, `right`, or `isometric` view with optional `fit_all` |
+| `capture_view` | Return a PNG capture of the live OpenCASCADE 3D viewport |
 
-Example sequence:
+### Modeling (Frames, Joints & Force Elements)
+| Tool | Behavior |
+| --- | --- |
+| `create_frame` | Create a body- or ground-attached reference frame |
+| `create_frame_from_face` | Create a frame from an extracted CAD face index |
+| `create_joint` | Create a kinematic joint (`FIXED`, `REVOLUTE`, `PRISMATIC`, `CYLINDRICAL`, `SPHERICAL`) |
+| `delete_joint` | Delete a joint by name |
+| `create_spring_damper` | Create a point-to-point translational spring-damper (TSDA) |
+| `create_torsional_spring` | Create a torsional spring-damper (RSDA) about a frame axis |
+| `create_bushing` | Create a 6-DOF translational/rotational bushing |
+| `delete_force_element` | Delete a force element by name |
 
-1. Call `get_state` to identify body IDs and check activity.
-2. Call `move_body(body_id=2, origin_meters=[-0.01, -0.025, 0.0075])`.
-3. Poll the returned `operation_id` using `get_operation` until terminal.
-4. Inspect `joint_feasible` and `target_error_meters`, then call `capture_view`.
+### Kinematics & Forward Dynamics
+| Tool | Behavior |
+| --- | --- |
+| `set_linear_solver` | Select `'dense'` or `'sparse'` linear solver |
+| `solve_assembly` | Run the Julia assembly solver without opening a GUI dialog |
+| `move_body` | Move a body toward a world-space target (meters) through the constrained drag solver |
+| `dynamics_start` | Start real-time forward dynamics (`gravity`, `dt`, `rate`, `frame_ms`, `duration_s`, `linear_solver`, `damping`) |
+| `dynamics_status` | Read simulation time, energy drift, constraint drift, and per-frame timing |
+| `dynamics_stop` | Pause forward dynamics at the current poses |
+| `dynamics_reset` | Stop dynamics and restore initial poses from the last `dynamics_start` |
 
-`completed` means the result was applied; it does not promise the requested
-point was reachable or the assembly converged. Inspect the numerical fields.
-The same joint constraints and solver limits apply to mouse and MCP movement.
-Mutation commands reject busy applications instead of interrupting a drag,
-import, or solve. Inspection remains available. A completed drag can be
-followed briefly by automatic diagnostics; check `solver_active` before the
-next mutation. Commands execute once: after a timeout, inspect the state
-before retrying a mutation.
+## Usage Notes
 
-Project load and assembly solve commands report through operation results
-instead of showing modal success dialogs. Normal GUI commands retain their
-existing dialogs. Tool annotations distinguish read-only actions and actions
-that replace documents or files; the MCP client's approval policy still applies.
-The initial tools cover the actions above. Joint creation/deletion, motors,
-loads, and export are not exposed by this first version.
+- `completed` on an operation means the result was applied, not necessarily that the target was reachable; inspect numerical fields such as `joint_feasible` and `target_error_meters`.
+- Mutation commands reject busy states instead of interrupting an active import or solve. After a drag completes, brief automatic diagnostics may run—check `solver_active` via `get_state` before issuing the next mutation.
 
-## Architecture and validation
+## Architecture & Validation
 
-`mcp_server.py` declares the tools and runs MCP stdio. `control_client.py`
-opens a short-lived local socket for each request. `gui/control_bridge.py`
-receives the command using Qt's event loop and executes document/viewer work
-on the GUI thread. Numerical requests reuse `ApplicationController` and its
-existing JAX worker, including revision checks. Operation history is bounded
-to 64 entries. Closing the GUI closes the listener and its connections.
+`mcp_server.py` defines the MCP tools over stdio, `control_client.py` sends JSON-line requests over a short-lived `QLocalSocket`, and `gui/control_bridge.py` dispatches commands on the Qt GUI thread using `ApplicationController` and the Julia numerical engine.
 
-Run the MCP-specific checks in the optional environment:
+Run the MCP integration tests:
 
-```powershell
-& '.\.venv-mcp\Scripts\python.exe' -B -m unittest tests.test_mcp_control -v
+```bash
+python -B -m unittest tests.test_mcp_control -v
 ```
-
-They exercise a real MCP client and stdio subprocess, local IPC dispatched
-on the GUI thread, real JAX movement/assembly, busy-state rejection, validation,
-overwrite protection, and asynchronous failure reporting. The CAD viewport
-capture itself requires a running graphical viewer; headless protocol tests
-do not establish the visual appearance of that capture.
