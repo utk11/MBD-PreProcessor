@@ -14,8 +14,8 @@ using SparseArrays
 using StaticArrays
 using JSON
 
-include(joinpath(@__DIR__, "SO3.jl"))
-using .SO3
+include(joinpath(@__DIR__, "Quat.jl"))
+using .Quat
 include(joinpath(@__DIR__, "Constraints.jl"))
 using .Constraints
 include(joinpath(@__DIR__, "LinearSolvers.jl"))
@@ -89,22 +89,22 @@ function _parse_model(d)::PreparedModelJL
     nrows = [Int(x) for x in d["n_rows"]]
     m1_o = [_to_sv3(v) for v in d["marker1_origin"]]
     m2_o = [_to_sv3(v) for v in d["marker2_origin"]]
-    m1_R = [_to_sm3(m) for m in d["marker1_R"]]
-    m2_R = [_to_sm3(m) for m in d["marker2_R"]]
+    m1_q = [mat_to_quat(_to_sm3(m)) for m in d["marker1_R"]]
+    m2_q = [mat_to_quat(_to_sm3(m)) for m in d["marker2_R"]]
     axes = [_to_sv3(v) for v in d["axis_local"]]
+    param = haskey(d, "joint_param") ? [Float64(x) for x in d["joint_param"]] : zeros(Float64, n_joints)
     comps = [_parse_plan(c) for c in d["components"]]
     aplan = _parse_plan(d["analysis_plan"])
     return PreparedModelJL(
         n_slots, n_joints, body_ids, slot_of, slot1, slot2, jtype, nrows,
-        m1_o, m2_o, m1_R, m2_R, axes, comps, aplan,
+        m1_o, m2_o, m1_q, m2_q, axes, comps, aplan, param,
     )
 end
 
 function _load_poses!(model::PreparedModelJL, ws::WorkspaceJL, req)
     gp = req["ground_pose"]
     ws.origin[1] = _to_sv3(gp[1])
-    ws.rotation[1] = _to_sm3(gp[2])
-    I3 = SMatrix{3,3,Float64}(I)
+    ws.quat[1] = mat_to_quat(_to_sm3(gp[2]))
     z3 = zero(SVector{3,Float64})
     poses_dict = req["poses"]
     for bid in model.body_ids
@@ -113,20 +113,20 @@ function _load_poses!(model::PreparedModelJL, ws::WorkspaceJL, req)
         if haskey(poses_dict, key)
             pair = poses_dict[key]
             ws.origin[slot] = _to_sv3(pair[1])
-            ws.rotation[slot] = _to_sm3(pair[2])
+            ws.quat[slot] = mat_to_quat(_to_sm3(pair[2]))
         else
             ws.origin[slot] = z3
-            ws.rotation[slot] = I3
+            ws.quat[slot] = QUAT_ID
         end
     end
     copyto!(ws.trial_origin, ws.origin)
-    copyto!(ws.trial_rotation, ws.rotation)
+    copyto!(ws.trial_quat, ws.quat)
 end
 
 function _serialize_result(res::SolveResultJL)
     poses_out = Dict{String,Any}()
-    for (bid, (p, R)) in res.poses
-        poses_out[string(bid)] = [[p[1], p[2], p[3]], _sm3_to_rows(R)]
+    for (bid, (p, q)) in res.poses
+        poses_out[string(bid)] = [[p[1], p[2], p[3]], _sm3_to_rows(quat_to_mat(q))]
     end
     per_joint_out = Dict{String,Any}()
     for (k, v) in res.per_joint_residual
@@ -172,7 +172,7 @@ end
 mutable struct DynServerSession
     dyn::DynamicsWorkspaceJL
     origin::Vector{SVector{3,Float64}}
-    rotation::Vector{SMatrix{3,3,Float64,9}}
+    quat::Vector{SVector{4,Float64}}
     linear_solver::String
     element_names::Vector{String}
 end
@@ -243,7 +243,7 @@ end
 
 function _serialize_dyn_poses_vels(
     origin::Vector{SVector{3,Float64}},
-    rotation::Vector{SMatrix{3,3,Float64,9}},
+    quat::Vector{SVector{4,Float64}},
     dyn::DynamicsWorkspaceJL,
 )
     poses_out = Dict{String,Any}()
@@ -254,10 +254,10 @@ function _serialize_dyn_poses_vels(
         s = slots[i]
         bid = string(bids[i])
         p = origin[s]
-        R = rotation[s]
+        q = quat[s]
         v = dyn.state.v[s]
         w = dyn.state.omega[s]
-        poses_out[bid] = [[p[1], p[2], p[3]], _sm3_to_rows(R)]
+        poses_out[bid] = [[p[1], p[2], p[3]], _sm3_to_rows(quat_to_mat(q))]
         vels_out[bid] = [[v[1], v[2], v[3]], [w[1], w[2], w[3]]]
     end
     return poses_out, vels_out
@@ -265,8 +265,8 @@ end
 
 function _serialize_dyn_result(res::DynamicsResultJL, element_names::Vector{String}=String[])
     poses_out = Dict{String,Any}()
-    for (bid, (p, R)) in res.poses
-        poses_out[string(bid)] = [[p[1], p[2], p[3]], _sm3_to_rows(R)]
+    for (bid, (p, q)) in res.poses
+        poses_out[string(bid)] = [[p[1], p[2], p[3]], _sm3_to_rows(quat_to_mat(q))]
     end
     vels_out = Dict{String,Any}()
     for (bid, (v, w)) in res.velocities
@@ -365,30 +365,30 @@ function _parse_dyn_init(model::PreparedModelJL, ws::WorkspaceJL, req)::DynServe
         s2 = _resolve_fe_slot(model, fe, "body2_id", "slot2")
         m1_o = haskey(fe, "marker1_origin") ? _to_sv3(fe["marker1_origin"]) : z3
         m2_o = haskey(fe, "marker2_origin") ? _to_sv3(fe["marker2_origin"]) : z3
-        m1_R = haskey(fe, "marker1_R") && fe["marker1_R"] !== nothing ? _to_sm3(fe["marker1_R"]) : I3
-        m2_R = haskey(fe, "marker2_R") && fe["marker2_R"] !== nothing ? _to_sm3(fe["marker2_R"]) : I3
+        m1_q = haskey(fe, "marker1_R") && fe["marker1_R"] !== nothing ? mat_to_quat(_to_sm3(fe["marker1_R"])) : QUAT_ID
+        m2_q = haskey(fe, "marker2_R") && fe["marker2_R"] !== nothing ? mat_to_quat(_to_sm3(fe["marker2_R"])) : QUAT_ID
         nm = String(get(fe, "name", "element_$idx"))
         if etype_str in ("tsda", "spring_damper")
             k_val = Float64(haskey(fe, "stiffness") ? fe["stiffness"] : fe["k"])
             c_val = Float64(haskey(fe, "damping") ? fe["damping"] : get(fe, "c", 0.0))
             fl_raw = haskey(fe, "free_length") ? fe["free_length"] : get(fe, "L0", nothing)
             fl_val = if fl_raw === nothing
-                x1 = ws.origin[s1] + ws.rotation[s1] * m1_o
-                x2 = ws.origin[s2] + ws.rotation[s2] * m2_o
+                x1 = ws.origin[s1] + qrotate(ws.quat[s1], m1_o)
+                x2 = ws.origin[s2] + qrotate(ws.quat[s2], m2_o)
                 norm(x2 - x1)
             else
                 Float64(fl_raw)
             end
             f0_val = Float64(haskey(fe, "preload") ? fe["preload"] : get(fe, "f0", 0.0))
             push!(force_elements, make_tsda(s1, s2, m1_o, m2_o;
-                k=k_val, c=c_val, free_length=fl_val, preload=f0_val, m1_R=m1_R, m2_R=m2_R))
+                k=k_val, c=c_val, free_length=fl_val, preload=f0_val, m1_q=m1_q, m2_q=m2_q))
         elseif etype_str in ("rsda", "torsional_spring", "torsional_spring_damper")
             k_val = Float64(haskey(fe, "stiffness") ? fe["stiffness"] : fe["k"])
             c_val = Float64(haskey(fe, "damping") ? fe["damping"] : get(fe, "c", 0.0))
             fa_val = Float64(haskey(fe, "free_angle") ? fe["free_angle"] : get(fe, "theta0", 0.0))
             t0_val = Float64(haskey(fe, "preload") ? fe["preload"] : get(fe, "tau0", 0.0))
             ax_loc = haskey(fe, "axis_local") && fe["axis_local"] !== nothing ? _to_sv3(fe["axis_local"]) : SVector(0.0, 0.0, 1.0)
-            push!(force_elements, make_rsda(s1, s2, m1_o, m2_o, m1_R, m2_R;
+            push!(force_elements, make_rsda(s1, s2, m1_o, m2_o, m1_q, m2_q;
                 axis_local=ax_loc, k=k_val, c=c_val, free_angle=fa_val, preload=t0_val))
         elseif etype_str == "bushing"
             kt_val = _to_sv3(haskey(fe, "kt") ? fe["kt"] : fe["translational_stiffness"])
@@ -401,7 +401,7 @@ function _parse_dyn_init(model::PreparedModelJL, ws::WorkspaceJL, req)::DynServe
             pt_raw = get(fe, "preload_torque", nothing)
             pf_val = pf_raw === nothing ? z3 : _to_sv3(pf_raw)
             pt_val = pt_raw === nothing ? z3 : _to_sv3(pt_raw)
-            push!(force_elements, make_bushing(s1, s2, m1_o, m2_o, m1_R, m2_R;
+            push!(force_elements, make_bushing(s1, s2, m1_o, m2_o, m1_q, m2_q;
                 kt=kt_val, ct=ct_val, kr=kr_val, cr=cr_val, preload_f=pf_val, preload_t=pt_val))
         else
             throw(ArgumentError("Unknown force element type '$etype_str'."))
@@ -442,7 +442,7 @@ function _parse_dyn_init(model::PreparedModelJL, ws::WorkspaceJL, req)::DynServe
         init_rsda_unwrap!(ws, dyn)
     end
     solver = String(get(req, "linear_solver", "dense"))
-    return DynServerSession(dyn, copy(ws.origin), copy(ws.rotation), solver, element_names)
+    return DynServerSession(dyn, copy(ws.origin), copy(ws.quat), solver, element_names)
 end
 
 """Compile all solver kernels once at startup (independent of model size)."""
@@ -450,21 +450,21 @@ function _startup_warmup()
     I3 = SMatrix{3,3,Float64}(I)
     axZ = SVector(0.0, 0.0, 1.0)
     plan = ComponentPlanJL(
-        [1], ["warmup"], [1], [2], [0], [6], reshape([-1, 0], 1, 2), 6, 6,
+        [1], ["warmup"], [1], [2], [0], [5], reshape([-1, 0], 1, 2), 5, 7,
     )
     model = PreparedModelJL(
-        2, 1, [1], Dict(1 => 2), [1], [2], [JT_REVOLUTE], [6],
+        2, 1, [1], Dict(1 => 2), [1], [2], [JT_REVOLUTE], [5],
         [zero(SVector{3,Float64})], [SVector(-0.5, 0.0, 0.0)],
-        [I3], [I3], [axZ], [plan], plan,
+        [QUAT_ID], [QUAT_ID], [axZ], [plan], plan,
     )
     ws = make_workspace(model)
     for solver in ("dense", "sparse")
         ws.origin[1] = zero(SVector{3,Float64})
-        ws.rotation[1] = I3
+        ws.quat[1] = QUAT_ID
         ws.origin[2] = SVector(0.55, 0.05, 0.0)
-        ws.rotation[2] = exp_so3(SVector(0.0, 0.0, 0.1))
+        ws.quat[2] = qfrom_axis_angle(axZ, 0.1)
         solve_assembly!(model, ws; max_iters=5, tol=1e-9, analyze=true, linear_solver=solver, trace_enabled=true)
-        solve_drag!(model, ws, 1, SVector(0.45, 0.2, 0.0), I3; max_iters=3, tol=1e-6, linear_solver=solver, trace_enabled=true)
+        solve_drag!(model, ws, 1, SVector(0.45, 0.2, 0.0), QUAT_ID; max_iters=3, tol=1e-6, linear_solver=solver, trace_enabled=true)
     end
     diagnose_model!(model, ws; trace_enabled=true)
 
@@ -478,9 +478,9 @@ function _startup_warmup()
     dyn_ws = make_dynamics(model, dyn_params)
     for solver in ("dense", "sparse")
         ws.origin[1] = zero(SVector{3,Float64})
-        ws.rotation[1] = I3
+        ws.quat[1] = QUAT_ID
         ws.origin[2] = SVector(0.5, 0.0, 0.0)
-        ws.rotation[2] = I3
+        ws.quat[2] = QUAT_ID
         dyn_ws.state.v .= Ref(zero(SVector{3,Float64}))
         dyn_ws.state.omega .= Ref(zero(SVector{3,Float64}))
         dyn_ws.state.t = 0.0
@@ -491,8 +491,8 @@ function _startup_warmup()
     # Warm up force-element implicit kernels (TSDA, RSDA, Bushing; dense and sparse)
     fe_warmup = ForceElementJL[
         make_tsda(1, 2, SVector(0.0, 0.5, 0.0), SVector(0.0, 0.0, 0.0); k=100.0, c=1.0, free_length=0.5),
-        make_rsda(1, 2, zero(SVector{3,Float64}), SVector(-0.5, 0.0, 0.0), I3, I3; axis_local=axZ, k=10.0, c=0.5),
-        make_bushing(1, 2, zero(SVector{3,Float64}), SVector(-0.5, 0.0, 0.0), I3, I3;
+        make_rsda(1, 2, zero(SVector{3,Float64}), SVector(-0.5, 0.0, 0.0), QUAT_ID, QUAT_ID; axis_local=axZ, k=10.0, c=0.5),
+        make_bushing(1, 2, zero(SVector{3,Float64}), SVector(-0.5, 0.0, 0.0), QUAT_ID, QUAT_ID;
             kt=SVector(100.0, 100.0, 100.0), ct=SVector(1.0, 1.0, 1.0),
             kr=SVector(10.0, 10.0, 10.0), cr=SVector(0.5, 0.5, 0.5)),
     ]
@@ -507,9 +507,9 @@ function _startup_warmup()
     dyn_fe_ws = make_dynamics(model, dyn_fe_params)
     for solver in ("dense", "sparse")
         ws.origin[1] = zero(SVector{3,Float64})
-        ws.rotation[1] = I3
+        ws.quat[1] = QUAT_ID
         ws.origin[2] = SVector(0.5, 0.0, 0.0)
-        ws.rotation[2] = I3
+        ws.quat[2] = QUAT_ID
         dyn_fe_ws.state.v .= Ref(zero(SVector{3,Float64}))
         dyn_fe_ws.state.omega .= Ref(zero(SVector{3,Float64}))
         dyn_fe_ws.state.t = 0.0
@@ -527,7 +527,7 @@ function _handle_dyn_init(sessions, dyn_sessions, req)
     dyn_sessions[sid] = ds
     ke, pe = compute_energies(ws, ds.dyn)
     el_e = compute_element_energy(ws, ds.dyn)
-    poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.rotation, ds.dyn)
+    poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.quat, ds.dyn)
     return Dict("ok" => true, "result" => Dict{String,Any}(
         "initialized" => true,
         "t" => ds.dyn.state.t,
@@ -549,7 +549,7 @@ function _handle_dyn_step(sessions, dyn_sessions, req)
     model, ws = sessions[sid]
     ds = dyn_sessions[sid]
     copyto!(ws.origin, ds.origin)
-    copyto!(ws.rotation, ds.rotation)
+    copyto!(ws.quat, ds.quat)
     h = Float64(req["h"])
     nsteps = Int(get(req, "nsteps", 1))
     ret_every_raw = get(req, "return_every", nothing)
@@ -587,7 +587,7 @@ function _handle_dyn_step(sessions, dyn_sessions, req)
             for (pk, pv) in r.phases_s
                 phases_acc[pk] = get(phases_acc, pk, 0.0) + pv
             end
-            p_snap, v_snap = _serialize_dyn_poses_vels(ws.origin, ws.rotation, ds.dyn)
+            p_snap, v_snap = _serialize_dyn_poses_vels(ws.origin, ws.quat, ds.dyn)
             push!(traj, Dict{String,Any}(
                 "t" => _safe_float(r.t),
                 "kinetic_energy" => _safe_float(r.kinetic_energy),
@@ -605,7 +605,7 @@ function _handle_dyn_step(sessions, dyn_sessions, req)
             r.failed && break
         end
         copyto!(ds.origin, ws.origin)
-        copyto!(ds.rotation, ws.rotation)
+        copyto!(ds.quat, ws.quat)
         out = _serialize_dyn_result(last_res::DynamicsResultJL, ds.element_names)
         out["steps"] = total_steps
         out["stab_iters"] = total_stab
@@ -622,7 +622,7 @@ function _handle_dyn_step(sessions, dyn_sessions, req)
     else
         res = step_dynamics!(model, ws, ds.dyn, h, nsteps; linear_solver=solver, trace_enabled=trace_on)
         copyto!(ds.origin, ws.origin)
-        copyto!(ds.rotation, ws.rotation)
+        copyto!(ds.quat, ws.quat)
         return Dict("ok" => true, "result" => _serialize_dyn_result(res, ds.element_names))
     end
 end
@@ -632,10 +632,10 @@ function _handle_dyn_get_state(sessions, dyn_sessions, req)
     model, ws = sessions[sid]
     ds = dyn_sessions[sid]
     copyto!(ws.origin, ds.origin)
-    copyto!(ws.rotation, ds.rotation)
+    copyto!(ws.quat, ds.quat)
     ke, pe = compute_energies(ws, ds.dyn)
     el_e = compute_element_energy(ws, ds.dyn)
-    poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.rotation, ds.dyn)
+    poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.quat, ds.dyn)
     return Dict("ok" => true, "result" => Dict{String,Any}(
         "t" => _safe_float(ds.dyn.state.t),
         "external_work" => _safe_float(ds.dyn.state.external_work),
@@ -658,7 +658,7 @@ function _handle_dyn_set_state(sessions, dyn_sessions, req)
     if haskey(req, "ground_pose") && req["ground_pose"] !== nothing
         gp = req["ground_pose"]
         ds.origin[1] = _to_sv3(gp[1])
-        ds.rotation[1] = _to_sm3(gp[2])
+        ds.quat[1] = mat_to_quat(_to_sm3(gp[2]))
         poses_updated = true
     end
     if haskey(req, "poses") && req["poses"] !== nothing
@@ -669,7 +669,7 @@ function _handle_dyn_set_state(sessions, dyn_sessions, req)
             if haskey(poses_dict, key)
                 pair = poses_dict[key]
                 ds.origin[s] = _to_sv3(pair[1])
-                ds.rotation[s] = _to_sm3(pair[2])
+                ds.quat[s] = mat_to_quat(_to_sm3(pair[2]))
             end
         end
         poses_updated = true
@@ -700,7 +700,7 @@ function _handle_dyn_set_state(sessions, dyn_sessions, req)
         ds.dyn.state.dissipated_energy = 0.0
     end
     copyto!(ws.origin, ds.origin)
-    copyto!(ws.rotation, ds.rotation)
+    copyto!(ws.quat, ds.quat)
     if haskey(req, "element_unwrap") && req["element_unwrap"] !== nothing
         uw_list = req["element_unwrap"]
         n_el = length(ds.dyn.params.force_elements)
@@ -722,7 +722,7 @@ function _handle_dyn_set_state(sessions, dyn_sessions, req)
     end
     ke, pe = compute_energies(ws, ds.dyn)
     el_e = compute_element_energy(ws, ds.dyn)
-    poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.rotation, ds.dyn)
+    poses_out, vels_out = _serialize_dyn_poses_vels(ds.origin, ds.quat, ds.dyn)
     return Dict("ok" => true, "result" => Dict{String,Any}(
         "t" => _safe_float(ds.dyn.state.t),
         "external_work" => _safe_float(ds.dyn.state.external_work),
@@ -778,7 +778,7 @@ function _handle_solve_drag(sessions, dyn_sessions, req)
         model, ws,
         Int(req["dragged_body_id"]),
         _to_sv3(req["target_origin"]),
-        _to_sm3(req["target_rotation"]);
+        mat_to_quat(_to_sm3(req["target_rotation"]));
         max_iters=Int(get(req, "max_iters", 12)),
         tol=Float64(get(req, "tol", 1e-6)),
         pin_weight=Float64(get(req, "pin_weight", 1.0)),

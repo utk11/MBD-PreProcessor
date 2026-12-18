@@ -3,7 +3,7 @@ module Engine
 using LinearAlgebra
 using SparseArrays
 using StaticArrays
-using ..SO3
+using ..Quat
 using ..Constraints
 using ..LinearSolvers
 
@@ -23,10 +23,10 @@ struct ComponentPlanJL
     movable_body_ids::Vector{Int}
     movable_slots::Vector{Int}          # 1-based slots (slot 1 = ground)
     row_offset::Vector{Int}             # 0-based row offset for each local joint
-    row_counts::Vector{Int}             # 3 or 6 per local joint
-    scatter_col::Matrix{Int}            # (n_local_joints, 2), 0-based col or -1
-    n_residual_rows::Int
-    ncols::Int
+    row_counts::Vector{Int}             # exact row count (1, 3, 4, 5, or 6) per local joint
+    scatter_col::Matrix{Int}            # (n_local_joints, 2), 0-based col (multiple of 7) or -1
+    n_residual_rows::Int                # sum of joint row_counts (excluding norm rows)
+    ncols::Int                          # 7 * length(movable_slots)
 end
 
 struct PreparedModelJL
@@ -40,11 +40,36 @@ struct PreparedModelJL
     n_rows::Vector{Int}
     marker1_o::Vector{SVector{3,Float64}}
     marker2_o::Vector{SVector{3,Float64}}
-    marker1_R::Vector{SMatrix{3,3,Float64,9}}
-    marker2_R::Vector{SMatrix{3,3,Float64,9}}
+    marker1_q::Vector{SVector{4,Float64}}
+    marker2_q::Vector{SVector{4,Float64}}
     axis_local::Vector{SVector{3,Float64}}
     components::Vector{ComponentPlanJL}
     analysis_plan::ComponentPlanJL
+    param::Vector{Float64}              # per-joint scalar parameter (e.g. DISTANCE length)
+end
+
+function PreparedModelJL(
+    n_slots::Int,
+    n_joints::Int,
+    body_ids::Vector{Int},
+    slot_of::Dict{Int,Int},
+    slot1::Vector{Int},
+    slot2::Vector{Int},
+    joint_type::Vector{Int32},
+    n_rows::Vector{Int},
+    marker1_o::Vector{SVector{3,Float64}},
+    marker2_o::Vector{SVector{3,Float64}},
+    marker1_q::Vector{SVector{4,Float64}},
+    marker2_q::Vector{SVector{4,Float64}},
+    axis_local::Vector{SVector{3,Float64}},
+    components::Vector{ComponentPlanJL},
+    analysis_plan::ComponentPlanJL,
+)
+    return PreparedModelJL(
+        n_slots, n_joints, body_ids, slot_of, slot1, slot2, joint_type, n_rows,
+        marker1_o, marker2_o, marker1_q, marker2_q, axis_local, components, analysis_plan,
+        zeros(Float64, n_joints),
+    )
 end
 
 """
@@ -54,16 +79,17 @@ for one `(model, plan, pin_col, pin_width)` combination.
 mutable struct SparsePlanCache
     model::PreparedModelJL
     plan::ComponentPlanJL
-    pin_col::Int          # -1 if no pin, else 0-based pin column
+    pin_col::Int          # -1 if no pin, else 0-based pin column (multiple of 7)
     pin_width::Int        # 0, 3, or 6
     J::SparseMatrixCSC{Float64,Int}
     scatter_nz::Vector{Int}
     has_duplicates::Bool
-    pin_nz::Vector{Int}
+    norm_nz::Vector{Int}  # 4 * n_movable entries for |q|^2 - 1 = 0 rows
+    pin_nz::Vector{Int}   # 0, 3, or 15 entries (3 pos + 3x4 ori)
     solver_cache::SparseNormalCache
 end
 
-"""Preallocated scratch buffers for zero-allocation LAPACK SVD diagnostics in `_analyze_plan`."""
+"""Preallocated scratch buffers for zero-allocation LAPACK SVD diagnostics in `_analyze_plan!`."""
 mutable struct AnalysisScratch
     j_work::Vector{Float64}
     svals::Vector{Float64}
@@ -138,13 +164,13 @@ end
 
 mutable struct WorkspaceJL
     origin::Vector{SVector{3,Float64}}
-    rotation::Vector{SMatrix{3,3,Float64,9}}
+    quat::Vector{SVector{4,Float64}}
     trial_origin::Vector{SVector{3,Float64}}
-    trial_rotation::Vector{SMatrix{3,3,Float64,9}}
+    trial_quat::Vector{SVector{4,Float64}}
     residual::Vector{Float64}
     weighted::Vector{Float64}
-    blocks1::Vector{SMatrix{6,6,Float64,36}}
-    blocks2::Vector{SMatrix{6,6,Float64,36}}
+    blocks1::Vector{SMatrix{6,7,Float64,42}}
+    blocks2::Vector{SMatrix{6,7,Float64,42}}
     jacobian::Matrix{Float64}
     normal::Matrix{Float64}
     system::Matrix{Float64}
@@ -163,38 +189,37 @@ mutable struct WorkspaceJL
     per_joint_residual::Dict{String,Float64}
     moved_bodies::Vector{Int}
     redundant_joints::Vector{String}
-    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
-    # Lazy scratch for SVD diagnostics (_analyze_plan)
+    poses::Dict{Int,Tuple{SVector{3,Float64},SVector{4,Float64}}}
+    # Lazy scratch for SVD diagnostics (_analyze_plan!)
     analysis::Union{Nothing,AnalysisScratch}
 end
 
 function make_workspace(model::PreparedModelJL)::WorkspaceJL
-    max_rows = max(model.analysis_plan.n_residual_rows, 1) + 6
+    max_rows = max(model.analysis_plan.n_residual_rows + length(model.analysis_plan.movable_slots), 1) + 6
     max_cols = max(model.analysis_plan.ncols, 1)
     for c in model.components
-        max_rows = max(max_rows, c.n_residual_rows + 6)
+        max_rows = max(max_rows, c.n_residual_rows + length(c.movable_slots) + 6)
         max_cols = max(max_cols, c.ncols)
     end
-    I3 = SMatrix{3,3,Float64,9}(I)
     z3 = zero(SVector{3,Float64})
-    z66 = zero(SMatrix{6,6,Float64,36})
+    z67 = zero(SMatrix{6,7,Float64,42})
     per_joint = Dict{String,Float64}()
     sizehint!(per_joint, max(model.n_joints, 1))
     moved = Int[]
     sizehint!(moved, max(length(model.body_ids), 1))
     redundant = String[]
     sizehint!(redundant, max(model.n_joints, 1))
-    poses = Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}()
+    poses = Dict{Int,Tuple{SVector{3,Float64},SVector{4,Float64}}}()
     sizehint!(poses, max(length(model.body_ids), 1))
     return WorkspaceJL(
         fill(z3, model.n_slots),
-        fill(I3, model.n_slots),
+        fill(QUAT_ID, model.n_slots),
         fill(z3, model.n_slots),
-        fill(I3, model.n_slots),
+        fill(QUAT_ID, model.n_slots),
         zeros(Float64, max_rows),
         zeros(Float64, max_rows),
-        fill(z66, max(model.n_joints, 1)),
-        fill(z66, max(model.n_joints, 1)),
+        fill(z67, max(model.n_joints, 1)),
+        fill(z67, max(model.n_joints, 1)),
         zeros(Float64, max_rows, max_cols),
         zeros(Float64, max_cols, max_cols),
         zeros(Float64, max_cols, max_cols),
@@ -230,7 +255,7 @@ struct SolveResultJL
     message::String
     wall_s::Float64
     trace::PhaseTraceJL
-    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
+    poses::Dict{Int,Tuple{SVector{3,Float64},SVector{4,Float64}}}
 end
 
 struct PlanSolveSummary
@@ -243,15 +268,20 @@ struct PlanSolveSummary
     pin_error::Float64
 end
 
-"""Evaluate residuals (and optionally ForwardDiff AD Jacobian blocks) for a component."""
+"""
+Evaluate joint residuals (and optionally ForwardDiff AD 6x7 Jacobian blocks) plus
+per-body unit-norm residuals `q·q - 1` for a component.
+Joint rows occupy `1:plan.n_residual_rows`, norm rows occupy
+`(plan.n_residual_rows + 1):(plan.n_residual_rows + length(plan.movable_slots))`.
+"""
 function evaluate_plan!(
     model::PreparedModelJL,
     origin::Vector{SVector{3,Float64}},
-    rotation::Vector{SMatrix{3,3,Float64,9}},
+    quat::Vector{SVector{4,Float64}},
     plan::ComponentPlanJL,
     residual_out::Vector{Float64},
-    blocks1_out::Vector{SMatrix{6,6,Float64,36}},
-    blocks2_out::Vector{SMatrix{6,6,Float64,36}},
+    blocks1_out::Vector{SMatrix{6,7,Float64,42}},
+    blocks2_out::Vector{SMatrix{6,7,Float64,42}},
     write_blocks::Bool,
 )::Int
     cursor = 0
@@ -263,22 +293,24 @@ function evaluate_plan!(
         if write_blocks
             res, J1, J2 = evaluate_joint_ad(
                 model.joint_type[k],
-                origin[s1], rotation[s1],
-                origin[s2], rotation[s2],
-                model.marker1_o[k], model.marker1_R[k],
-                model.marker2_o[k], model.marker2_R[k],
+                origin[s1], quat[s1],
+                origin[s2], quat[s2],
+                model.marker1_o[k], model.marker1_q[k],
+                model.marker2_o[k], model.marker2_q[k],
                 model.axis_local[k],
+                model.param[k],
             )
             blocks1_out[k] = J1
             blocks2_out[k] = J2
         else
             res = evaluate_joint_residual(
                 model.joint_type[k],
-                origin[s1], rotation[s1],
-                origin[s2], rotation[s2],
-                model.marker1_o[k], model.marker1_R[k],
-                model.marker2_o[k], model.marker2_R[k],
+                origin[s1], quat[s1],
+                origin[s2], quat[s2],
+                model.marker1_o[k], model.marker1_q[k],
+                model.marker2_o[k], model.marker2_q[k],
                 model.axis_local[k],
+                model.param[k],
             )
         end
         for r in 1:w
@@ -286,15 +318,21 @@ function evaluate_plan!(
         end
         cursor += w
     end
+    @inbounds for slot in plan.movable_slots
+        q = quat[slot]
+        cursor += 1
+        residual_out[cursor] = dot(q, q) - 1.0
+    end
     return cursor
 end
 
-"""Scatter local 6x6 AD blocks into the dense Jacobian buffer."""
+"""Scatter local 6x7 AD blocks and unit-norm constraint rows into the dense Jacobian buffer."""
 function assemble_dense!(
     plan::ComponentPlanJL,
     model::PreparedModelJL,
-    blocks1::Vector{SMatrix{6,6,Float64,36}},
-    blocks2::Vector{SMatrix{6,6,Float64,36}},
+    blocks1::Vector{SMatrix{6,7,Float64,42}},
+    blocks2::Vector{SMatrix{6,7,Float64,42}},
+    quat::Vector{SVector{4,Float64}},
     J::AbstractMatrix{Float64},
     joint_weight::Float64,
 )
@@ -306,17 +344,28 @@ function assemble_dense!(
         c1 = plan.scatter_col[local_i, 1]
         if c1 >= 0
             B1 = blocks1[k]
-            for c in 1:6, r in 1:w
+            for c in 1:7, r in 1:w
                 J[row0 + r, c1 + c] += joint_weight * B1[r, c]
             end
         end
         c2 = plan.scatter_col[local_i, 2]
         if c2 >= 0
             B2 = blocks2[k]
-            for c in 1:6, r in 1:w
+            for c in 1:7, r in 1:w
                 J[row0 + r, c2 + c] += joint_weight * B2[r, c]
             end
         end
+    end
+    n_joint = plan.n_residual_rows
+    two_w = 2.0 * joint_weight
+    @inbounds for (idx, slot) in enumerate(plan.movable_slots)
+        q = quat[slot]
+        row = n_joint + idx
+        col = 7 * (idx - 1) + 3
+        J[row, col + 1] = two_w * q[1]
+        J[row, col + 2] = two_w * q[2]
+        J[row, col + 3] = two_w * q[3]
+        J[row, col + 4] = two_w * q[4]
     end
 end
 
@@ -330,8 +379,9 @@ end
 
 """
 Build the fixed structural CSC pattern of `J` (keeping all structural entries,
-including exact zeros and optional pin rows), its scatter index map, and its
-cached normal-equations + CHOLMOD symbolic factorization once per plan/pin shape.
+including joint blocks, per-body norm rows, and optional pin rows), its scatter
+index map, and its cached normal-equations + CHOLMOD symbolic factorization once
+per plan/pin shape.
 """
 function _build_sparse_plan_cache(
     model::PreparedModelJL,
@@ -349,7 +399,10 @@ function _build_sparse_plan_cache(
     empty!(V_buf)
 
     n_loc = length(plan.joint_indices)
-    est_nnz = 72 * n_loc + pin_width
+    n_mov = length(plan.movable_slots)
+    n_joint = plan.n_residual_rows
+    n_con = n_joint + n_mov
+    est_nnz = 84 * n_loc + 4 * n_mov + (pin_width == 6 ? 15 : pin_width)
     sizehint!(I_buf, est_nnz)
     sizehint!(J_buf, est_nnz)
     sizehint!(V_buf, est_nnz)
@@ -365,14 +418,14 @@ function _build_sparse_plan_cache(
             has_dup = true
         end
         if c1 >= 0
-            for c in 1:6, r in 1:w
+            for c in 1:7, r in 1:w
                 push!(I_buf, row0 + r)
                 push!(J_buf, c1 + c)
                 push!(V_buf, 1.0)
             end
         end
         if c2 >= 0
-            for c in 1:6, r in 1:w
+            for c in 1:7, r in 1:w
                 push!(I_buf, row0 + r)
                 push!(J_buf, c2 + c)
                 push!(V_buf, 1.0)
@@ -380,12 +433,31 @@ function _build_sparse_plan_cache(
         end
     end
 
+    # Unit-norm constraint rows: |q|^2 - 1 = 0
+    @inbounds for idx in 1:n_mov
+        row = n_joint + idx
+        col = 7 * (idx - 1) + 3
+        for j in 1:4
+            push!(I_buf, row)
+            push!(J_buf, col + j)
+            push!(V_buf, 1.0)
+        end
+    end
+
+    # Optional drag pin rows
     if pin_col_key >= 0 && pin_width > 0
-        row0 = plan.n_residual_rows
-        for i in 1:pin_width
+        row0 = n_con
+        for i in 1:min(3, pin_width)
             push!(I_buf, row0 + i)
             push!(J_buf, pin_col_key + i)
             push!(V_buf, 1.0)
+        end
+        if pin_width == 6
+            for c in 1:4, r in 1:3
+                push!(I_buf, row0 + 3 + r)
+                push!(J_buf, pin_col_key + 3 + c)
+                push!(V_buf, 1.0)
+            end
         end
     end
 
@@ -396,38 +468,53 @@ function _build_sparse_plan_cache(
 
     # Precompute scatter map: (local_i, endpoint, c, r) -> index in J.nzval
     scatter_nz = Int[]
-    sizehint!(scatter_nz, 72 * n_loc)
+    sizehint!(scatter_nz, 84 * n_loc)
     @inbounds for local_i in 1:n_loc
         k = plan.joint_indices[local_i]
         row0 = plan.row_offset[local_i]
         w = model.n_rows[k]
         c1 = plan.scatter_col[local_i, 1]
         if c1 >= 0
-            for c in 1:6, r in 1:w
+            for c in 1:7, r in 1:w
                 push!(scatter_nz, _find_csc_nz(J, row0 + r, c1 + c))
             end
         end
         c2 = plan.scatter_col[local_i, 2]
         if c2 >= 0
-            for c in 1:6, r in 1:w
+            for c in 1:7, r in 1:w
                 push!(scatter_nz, _find_csc_nz(J, row0 + r, c2 + c))
             end
         end
     end
 
+    norm_nz = Vector{Int}(undef, 4 * n_mov)
+    @inbounds for idx in 1:n_mov
+        row = n_joint + idx
+        col = 7 * (idx - 1) + 3
+        base = 4 * (idx - 1)
+        for j in 1:4
+            norm_nz[base + j] = _find_csc_nz(J, row, col + j)
+        end
+    end
+
     pin_nz = Int[]
     if pin_col_key >= 0 && pin_width > 0
-        sizehint!(pin_nz, pin_width)
-        row0 = plan.n_residual_rows
-        for i in 1:pin_width
+        sizehint!(pin_nz, pin_width == 6 ? 15 : 3)
+        row0 = n_con
+        for i in 1:min(3, pin_width)
             push!(pin_nz, _find_csc_nz(J, row0 + i, pin_col_key + i))
+        end
+        if pin_width == 6
+            for c in 1:4, r in 1:3
+                push!(pin_nz, _find_csc_nz(J, row0 + 3 + r, pin_col_key + 3 + c))
+            end
         end
     end
 
     solver_cache = make_sparse_normal_cache(J)
     return SparsePlanCache(
         model, plan, pin_col_key, pin_width,
-        J, scatter_nz, has_dup, pin_nz, solver_cache,
+        J, scatter_nz, has_dup, norm_nz, pin_nz, solver_cache,
     )
 end
 
@@ -465,14 +552,29 @@ end
     return get_sparse_plan_cache!(ws, model, plan, n_system, -1, 0)
 end
 
+"""3x4 Jacobian of `vec(conj(target_q) ⊗ q)` with respect to `q = (w, x, y, z)`."""
+@inline function _pin_ori_jacobian(target_q::SVector{4,Float64})::SMatrix{3,4,Float64,12}
+    tw = target_q[1]
+    tx = -target_q[2]
+    ty = -target_q[3]
+    tz = -target_q[4]
+    return @SMatrix [
+        tx   tw  -tz   ty;
+        ty   tz   tw  -tx;
+        tz  -ty   tx   tw
+    ]
+end
+
 """Overwrite the fixed-pattern sparse Jacobian's `nzval` in place (allocation-free)."""
 function assemble_sparse!(
     cache::SparsePlanCache,
     plan::ComponentPlanJL,
     model::PreparedModelJL,
     ws::WorkspaceJL,
+    quat::Vector{SVector{4,Float64}},
     joint_weight::Float64,
     pin_sqrt::Float64,
+    pin_target_q::SVector{4,Float64}=QUAT_ID,
 )::SparseMatrixCSC{Float64,Int}
     nz = cache.J.nzval
     snz = cache.scatter_nz
@@ -490,16 +592,16 @@ function assemble_sparse!(
             w = nrows_arr[k]
             c1 = scol[local_i, 1]
             if c1 >= 0
-                B1 = blocks1[k]::SMatrix{6,6,Float64,36}
-                for c in 1:6, r in 1:w
+                B1 = blocks1[k]::SMatrix{6,7,Float64,42}
+                for c in 1:7, r in 1:w
                     pos += 1
                     nz[snz[pos]] += joint_weight * B1[r, c]
                 end
             end
             c2 = scol[local_i, 2]
             if c2 >= 0
-                B2 = blocks2[k]::SMatrix{6,6,Float64,36}
-                for c in 1:6, r in 1:w
+                B2 = blocks2[k]::SMatrix{6,7,Float64,42}
+                for c in 1:7, r in 1:w
                     pos += 1
                     nz[snz[pos]] += joint_weight * B2[r, c]
                 end
@@ -511,16 +613,16 @@ function assemble_sparse!(
             w = nrows_arr[k]
             c1 = scol[local_i, 1]
             if c1 >= 0
-                B1 = blocks1[k]::SMatrix{6,6,Float64,36}
-                for c in 1:6, r in 1:w
+                B1 = blocks1[k]::SMatrix{6,7,Float64,42}
+                for c in 1:7, r in 1:w
                     pos += 1
                     nz[snz[pos]] = joint_weight * B1[r, c]
                 end
             end
             c2 = scol[local_i, 2]
             if c2 >= 0
-                B2 = blocks2[k]::SMatrix{6,6,Float64,36}
-                for c in 1:6, r in 1:w
+                B2 = blocks2[k]::SMatrix{6,7,Float64,42}
+                for c in 1:7, r in 1:w
                     pos += 1
                     nz[snz[pos]] = joint_weight * B2[r, c]
                 end
@@ -528,15 +630,30 @@ function assemble_sparse!(
         end
     end
 
+    # Unit-norm constraint rows
+    norm_nz = cache.norm_nz
+    two_w = 2.0 * joint_weight
+    @inbounds for (idx, slot) in enumerate(plan.movable_slots)
+        q = quat[slot]
+        base = 4 * (idx - 1)
+        nz[norm_nz[base + 1]] = two_w * q[1]
+        nz[norm_nz[base + 2]] = two_w * q[2]
+        nz[norm_nz[base + 3]] = two_w * q[3]
+        nz[norm_nz[base + 4]] = two_w * q[4]
+    end
+
     pin_nz = cache.pin_nz
     n_pin = length(pin_nz)
     if n_pin > 0
-        @inbounds for i in 1:min(3, n_pin)
+        @inbounds for i in 1:3
             nz[pin_nz[i]] = pin_sqrt
         end
-        if n_pin == 6
-            @inbounds for i in 4:6
-                nz[pin_nz[i]] = -pin_sqrt
+        if n_pin == 15
+            Jo = _pin_ori_jacobian(pin_target_q)
+            pidx = 3
+            @inbounds for c in 1:4, r in 1:3
+                pidx += 1
+                nz[pin_nz[pidx]] = pin_sqrt * Jo[r, c]
             end
         end
     end
@@ -554,18 +671,19 @@ function assemble_sparse(
     pin_col::Union{Nothing,Int},
     pin_width::Int,
     pin_sqrt::Float64,
+    pin_target_q::SVector{4,Float64}=QUAT_ID,
 )::SparseMatrixCSC{Float64,Int}
     cache = get_sparse_plan_cache!(ws, model, plan, n_system, pin_col, pin_width)
-    return assemble_sparse!(cache, plan, model, ws, joint_weight, pin_sqrt)
+    return assemble_sparse!(cache, plan, model, ws, ws.quat, joint_weight, pin_sqrt, pin_target_q)
 end
 
 @inline function _write_pin!(
     out::AbstractVector{Float64},
     row0::Int,
     p::SVector{3,Float64},
-    R::SMatrix{3,3,Float64,9},
+    q::SVector{4,Float64},
     target_p::SVector{3,Float64},
-    target_R::SMatrix{3,3,Float64,9},
+    target_q::SVector{4,Float64},
     pin_orientation::Bool,
     pin_sqrt::Float64,
 )::Int
@@ -578,7 +696,7 @@ end
     if !pin_orientation
         return 3
     end
-    ang = log_so3(target_R * transpose(R)) * pin_sqrt
+    ang = qvec(qmul(qconj(target_q), q)) * pin_sqrt
     @inbounds begin
         out[row0 + 4] = ang[1]
         out[row0 + 5] = ang[2]
@@ -591,6 +709,7 @@ end
     J::AbstractMatrix{Float64},
     row0::Int,
     col0::Int,
+    target_q::SVector{4,Float64},
     pin_orientation::Bool,
     pin_sqrt::Float64,
 )
@@ -603,22 +722,23 @@ end
         J[row0 + i, col0 + i] = pin_sqrt
     end
     if pin_orientation
-        @inbounds for i in 4:6
-            J[row0 + i, col0 + i] = -pin_sqrt
+        Jo = _pin_ori_jacobian(target_q)
+        @inbounds for c in 1:4, r in 1:3
+            J[row0 + 3 + r, col0 + 3 + c] = pin_sqrt * Jo[r, c]
         end
     end
 end
 
 @inline function _weighted_norm(
     residual::AbstractVector{Float64},
-    n_joint::Int,
+    n_con::Int,
     joint_weight::Float64,
     weighted::AbstractVector{Float64},
     pin_start::Int,
     pin_width::Int,
 )::Float64
     s = 0.0
-    @inbounds for i in 1:n_joint
+    @inbounds for i in 1:n_con
         v = residual[i]
         s += v * v
     end
@@ -637,27 +757,26 @@ end
 
 function _apply_trial!(ws::WorkspaceJL, slots::Vector{Int}, delta::AbstractVector{Float64})
     copyto!(ws.trial_origin, ws.origin)
-    copyto!(ws.trial_rotation, ws.rotation)
+    copyto!(ws.trial_quat, ws.quat)
     @inbounds for (idx, slot) in enumerate(slots)
-        col = 6 * (idx - 1)
+        col = 7 * (idx - 1)
         dp = SVector{3,Float64}(delta[col + 1], delta[col + 2], delta[col + 3])
-        dw = SVector{3,Float64}(delta[col + 4], delta[col + 5], delta[col + 6])
-        p_new, R_new = apply_increment(ws.origin[slot], ws.rotation[slot], dp, dw)
-        ws.trial_origin[slot] = p_new
-        ws.trial_rotation[slot] = project_to_so3(R_new)
+        dq = SVector{4,Float64}(delta[col + 4], delta[col + 5], delta[col + 6], delta[col + 7])
+        ws.trial_origin[slot] = ws.origin[slot] + dp
+        ws.trial_quat[slot] = ws.quat[slot] + dq
     end
 end
 
 function _accept_trial!(ws::WorkspaceJL, slots::Vector{Int})
     @inbounds for slot in slots
         ws.origin[slot] = ws.trial_origin[slot]
-        ws.rotation[slot] = ws.trial_rotation[slot]
+        ws.quat[slot] = ws.trial_quat[slot]
     end
 end
 
-function _project_current!(ws::WorkspaceJL, slots::Vector{Int})
+function _renormalize_quats!(ws::WorkspaceJL, slots::Vector{Int})
     @inbounds for slot in slots
-        ws.rotation[slot] = project_to_so3(ws.rotation[slot])
+        ws.quat[slot] = qnormalize(ws.quat[slot])
     end
 end
 
@@ -673,7 +792,7 @@ end
 function _poses_finite(ws::WorkspaceJL, body_ids::Vector{Int}, model::PreparedModelJL)::Bool
     @inbounds for bid in body_ids
         slot = model.slot_of[bid]
-        if !all(isfinite, ws.origin[slot]) || !all(isfinite, ws.rotation[slot])
+        if !all(isfinite, ws.origin[slot]) || !all(isfinite, ws.quat[slot])
             return false
         end
     end
@@ -682,14 +801,14 @@ end
 
 function _slots_finite(ws::WorkspaceJL, slots::Vector{Int})::Bool
     @inbounds for slot in slots
-        if !all(isfinite, ws.origin[slot]) || !all(isfinite, ws.rotation[slot])
+        if !all(isfinite, ws.origin[slot]) || !all(isfinite, ws.quat[slot])
             return false
         end
     end
     return true
 end
 
-"""Retract a mouse-driven trial pose back onto the curved joint manifold."""
+"""Retract a mouse-driven trial pose back onto the curved joint + unit-norm manifold."""
 function _correct_drag_trial!(
     model::PreparedModelJL,
     ws::WorkspaceJL,
@@ -698,26 +817,26 @@ function _correct_drag_trial!(
     use_sparse::Bool,
     trace::PhaseTraceJL,
 )
-    nrows = plan.n_residual_rows
+    n_con = plan.n_residual_rows + length(plan.movable_slots)
     ncols = plan.ncols
-    if nrows == 0 || ncols == 0
+    if n_con == 0 || ncols == 0
         return
     end
     target_tol = min(tol * 0.1, 1e-8)
-    J_view = @view ws.jacobian[1:nrows, 1:ncols]
-    r_view = @view ws.weighted[1:nrows]
+    J_view = @view ws.jacobian[1:n_con, 1:ncols]
+    r_view = @view ws.weighted[1:n_con]
     H_view = @view ws.normal[1:ncols, 1:ncols]
     g_view = @view ws.gradient[1:ncols]
     d_view = @view ws.delta[1:ncols]
     sys_view = @view ws.system[1:ncols, 1:ncols]
     ipiv_view = @view ws.ipiv[1:ncols]
 
-    sp_cache = use_sparse ? get_sparse_plan_cache!(ws, model, plan, nrows, -1, 0) : nothing
+    sp_cache = use_sparse ? get_sparse_plan_cache!(ws, model, plan, n_con, -1, 0) : nothing
 
     for _ in 1:5
-        evaluate_plan!(model, ws.trial_origin, ws.trial_rotation, plan, ws.residual, ws.blocks1, ws.blocks2, true)
+        evaluate_plan!(model, ws.trial_origin, ws.trial_quat, plan, ws.residual, ws.blocks1, ws.blocks2, true)
         max_r = 0.0
-        @inbounds for i in 1:nrows
+        @inbounds for i in 1:n_con
             v = ws.residual[i]
             if !isfinite(v)
                 return
@@ -734,10 +853,10 @@ function _correct_drag_trial!(
 
         if use_sparse
             sc = sp_cache::SparsePlanCache
-            J_sp = assemble_sparse!(sc, plan, model, ws, 1.0, 0.0)
+            J_sp = assemble_sparse!(sc, plan, model, ws, ws.trial_quat, 1.0, 0.0)
             step = solve_sparse_damped!(sc.solver_cache, J_sp, r_view, LAM_MIN, d_view)
         else
-            assemble_dense!(plan, model, ws.blocks1, ws.blocks2, J_view, 1.0)
+            assemble_dense!(plan, model, ws.blocks1, ws.blocks2, ws.trial_quat, J_view, 1.0)
             step = solve_dense_damped!(J_view, r_view, LAM_MIN, H_view, g_view, d_view, sys_view, ipiv_view)
         end
         trace.linear_solves += 1
@@ -748,12 +867,11 @@ function _correct_drag_trial!(
         end
 
         @inbounds for (idx, slot) in enumerate(plan.movable_slots)
-            col = 6 * (idx - 1)
+            col = 7 * (idx - 1)
             dp = SVector{3,Float64}(d_view[col + 1], d_view[col + 2], d_view[col + 3])
-            dw = SVector{3,Float64}(d_view[col + 4], d_view[col + 5], d_view[col + 6])
-            p_new, R_new = apply_increment(ws.trial_origin[slot], ws.trial_rotation[slot], dp, dw)
-            ws.trial_origin[slot] = p_new
-            ws.trial_rotation[slot] = project_to_so3(R_new)
+            dq = SVector{4,Float64}(d_view[col + 4], d_view[col + 5], d_view[col + 6], d_view[col + 7])
+            ws.trial_origin[slot] = ws.trial_origin[slot] + dp
+            ws.trial_quat[slot] = ws.trial_quat[slot] + dq
         end
     end
 end
@@ -770,7 +888,7 @@ function _joint_norms!(
         end
         return norms
     end
-    evaluate_plan!(model, ws.origin, ws.rotation, plan, ws.residual, ws.blocks1, ws.blocks2, false)
+    evaluate_plan!(model, ws.origin, ws.quat, plan, ws.residual, ws.blocks1, ws.blocks2, false)
     cursor = 0
     @inbounds for local_i in eachindex(plan.joint_names)
         name = plan.joint_names[local_i]
@@ -869,7 +987,6 @@ function _svdvals_inplace!(sc::AnalysisScratch, m::Int, n::Int)::Int
               work, lwork, iwork, info, 1)
     end
     if info[] != 0
-        # Rare dgesdd convergence failure: fall back to allocating svdvals on a copy
         A_copy = reshape(copy(@view j_work[1:(m * n)]), m, n)
         sv = svdvals!(A_copy)
         @inbounds for i in 1:k
@@ -894,17 +1011,18 @@ function _analyze_plan!(
         _add_phase!(trace, "diagnostics", trace.enabled ? (time_ns() - t0) * 1e-9 : 0.0)
         return 0
     end
-    n_unknown = 6 * n_movable
-    n_eq = plan.n_residual_rows
+    n_unknown = 7 * n_movable
+    n_joint = plan.n_residual_rows
+    n_eq = n_joint + n_movable
     ncols = plan.ncols
-    if n_eq == 0
+    if n_joint == 0
         _add_phase!(trace, "diagnostics", trace.enabled ? (time_ns() - t0) * 1e-9 : 0.0)
-        return n_unknown
+        return 6 * n_movable
     end
 
-    evaluate_plan!(model, ws.origin, ws.rotation, plan, ws.residual, ws.blocks1, ws.blocks2, true)
+    evaluate_plan!(model, ws.origin, ws.quat, plan, ws.residual, ws.blocks1, ws.blocks2, true)
     J_full = @view ws.jacobian[1:n_eq, 1:ncols]
-    assemble_dense!(plan, model, ws.blocks1, ws.blocks2, J_full, 1.0)
+    assemble_dense!(plan, model, ws.blocks1, ws.blocks2, ws.quat, J_full, 1.0)
 
     sc = _ensure_analysis_scratch!(ws, n_eq, ncols)
     j_work = sc.j_work
@@ -963,14 +1081,16 @@ function _solve_plan!(
     has_pin::Bool,
     pin_body_id::Int,
     pin_target_o::SVector{3,Float64},
-    pin_target_R::SMatrix{3,3,Float64,9},
+    pin_target_q::SVector{4,Float64},
     pin_weight::Float64,
     pin_orientation::Bool,
     use_sparse::Bool,
 )::PlanSolveSummary
     n_joint = plan.n_residual_rows
-    ncols = plan.ncols
     slots = plan.movable_slots
+    n_mov = length(slots)
+    n_con = n_joint + n_mov
+    ncols = plan.ncols
 
     pin_col = -1
     pin_slot = 0
@@ -978,7 +1098,7 @@ function _solve_plan!(
         mids = plan.movable_body_ids
         @inbounds for idx in eachindex(mids)
             if mids[idx] == pin_body_id
-                pin_col = 6 * (idx - 1)
+                pin_col = 7 * (idx - 1)
                 pin_slot = slots[idx]
                 break
             end
@@ -987,7 +1107,7 @@ function _solve_plan!(
     use_pin = pin_slot > 0
     pin_sqrt = use_pin ? sqrt(max(pin_weight, 0.0)) : 0.0
     pin_width = use_pin ? (pin_orientation ? 6 : 3) : 0
-    n_system = n_joint + pin_width
+    n_system = n_con + pin_width
 
     lam = LAM0
     if use_pin && pin_weight > 0.0
@@ -1003,7 +1123,7 @@ function _solve_plan!(
     accepted_pose_finite = true
 
     J_view = @view ws.jacobian[1:n_system, 1:ncols]
-    J_joint_view = @view ws.jacobian[1:n_joint, 1:ncols]
+    J_con_view = @view ws.jacobian[1:n_con, 1:ncols]
     r_sys_view = @view ws.weighted[1:n_system]
     H_view = @view ws.normal[1:ncols, 1:ncols]
     g_view = @view ws.gradient[1:ncols]
@@ -1016,12 +1136,13 @@ function _solve_plan!(
 
     for iter in 1:max_iters
         t0 = trace.enabled ? time_ns() : UInt64(0)
-        evaluate_plan!(model, ws.origin, ws.rotation, plan, ws.residual, ws.blocks1, ws.blocks2, true)
+        evaluate_plan!(model, ws.origin, ws.quat, plan, ws.residual, ws.blocks1, ws.blocks2, true)
         _add_phase!(trace, "evaluate", trace.enabled ? (time_ns() - t0) * 1e-9 : 0.0)
 
         # Residual norms & finiteness check
         s2 = 0.0
         mx = 0.0
+        nmx = 0.0
         ok = true
         @inbounds for i in 1:n_joint
             v = ws.residual[i]
@@ -1033,6 +1154,19 @@ function _solve_plan!(
             av = abs(v)
             if av > mx
                 mx = av
+            end
+        end
+        if ok
+            @inbounds for i in (n_joint + 1):n_con
+                v = ws.residual[i]
+                if !isfinite(v)
+                    ok = false
+                    break
+                end
+                av = abs(v)
+                if av > nmx
+                    nmx = av
+                end
             end
         end
         iterations = iter
@@ -1049,14 +1183,14 @@ function _solve_plan!(
             break
         end
 
-        @inbounds for i in 1:n_joint
+        @inbounds for i in 1:n_con
             ws.weighted[i] = ws.residual[i] * joint_weight
         end
         if use_pin
             _write_pin!(
-                ws.weighted, n_joint,
-                ws.origin[pin_slot], ws.rotation[pin_slot],
-                pin_target_o, pin_target_R,
+                ws.weighted, n_con,
+                ws.origin[pin_slot], ws.quat[pin_slot],
+                pin_target_o, pin_target_q,
                 pin_orientation, pin_sqrt,
             )
         end
@@ -1069,7 +1203,7 @@ function _solve_plan!(
         if use_sparse
             sc = sp_cache::SparsePlanCache
             t1 = trace.enabled ? time_ns() : UInt64(0)
-            J_sp = assemble_sparse!(sc, plan, model, ws, joint_weight, pin_sqrt)
+            J_sp = assemble_sparse!(sc, plan, model, ws, ws.quat, joint_weight, pin_sqrt, pin_target_q)
             _add_phase!(trace, "assemble", trace.enabled ? (time_ns() - t1) * 1e-9 : 0.0)
 
             t2 = trace.enabled ? time_ns() : UInt64(0)
@@ -1077,9 +1211,9 @@ function _solve_plan!(
             _add_phase!(trace, "linear", trace.enabled ? (time_ns() - t2) * 1e-9 : 0.0)
         else
             t1 = trace.enabled ? time_ns() : UInt64(0)
-            assemble_dense!(plan, model, ws.blocks1, ws.blocks2, J_joint_view, joint_weight)
+            assemble_dense!(plan, model, ws.blocks1, ws.blocks2, ws.quat, J_con_view, joint_weight)
             if use_pin
-                _write_pin_jacobian!(J_view, n_joint, pin_col, pin_orientation, pin_sqrt)
+                _write_pin_jacobian!(J_view, n_con, pin_col, pin_target_q, pin_orientation, pin_sqrt)
             end
             _add_phase!(trace, "assemble", trace.enabled ? (time_ns() - t1) * 1e-9 : 0.0)
 
@@ -1107,10 +1241,12 @@ function _solve_plan!(
         # Clamp rotation step during dragging to stay on the local linkage branch
         if use_pin && pin_weight > 0.0
             max_turn = 0.0
-            n_mov = length(slots)
             @inbounds for i in 1:n_mov
-                col = 6 * (i - 1)
-                tn = sqrt(d_view[col + 4]^2 + d_view[col + 5]^2 + d_view[col + 6]^2)
+                col = 7 * (i - 1)
+                tn = 2.0 * sqrt(
+                    d_view[col + 4]^2 + d_view[col + 5]^2 +
+                    d_view[col + 6]^2 + d_view[col + 7]^2
+                )
                 if tn > max_turn
                     max_turn = tn
                 end
@@ -1127,12 +1263,12 @@ function _solve_plan!(
 
         pin_settled = (!use_pin || pin_weight <= 0.0 ||
                        norm(ws.origin[pin_slot] - pin_target_o) < tol)
-        if jmax < tol && pin_settled && step_norm < max(tol, 1e-10)
+        if max(jmax, nmx) < tol && pin_settled && step_norm < max(tol, 1e-10)
             converged = true
             break
         end
 
-        old_norm = _weighted_norm(ws.residual, n_joint, joint_weight, ws.weighted, n_joint, pin_width)
+        old_norm = _weighted_norm(ws.residual, n_con, joint_weight, ws.weighted, n_con, pin_width)
 
         t3 = trace.enabled ? time_ns() : UInt64(0)
         _apply_trial!(ws, slots, d_view)
@@ -1145,18 +1281,18 @@ function _solve_plan!(
         end
 
         t5 = trace.enabled ? time_ns() : UInt64(0)
-        evaluate_plan!(model, ws.trial_origin, ws.trial_rotation, plan, ws.residual, ws.blocks1, ws.blocks2, false)
+        evaluate_plan!(model, ws.trial_origin, ws.trial_quat, plan, ws.residual, ws.blocks1, ws.blocks2, false)
         _add_phase!(trace, "evaluate", trace.enabled ? (time_ns() - t5) * 1e-9 : 0.0)
 
         if use_pin
             _write_pin!(
-                ws.weighted, n_joint,
-                ws.trial_origin[pin_slot], ws.trial_rotation[pin_slot],
-                pin_target_o, pin_target_R,
+                ws.weighted, n_con,
+                ws.trial_origin[pin_slot], ws.trial_quat[pin_slot],
+                pin_target_o, pin_target_q,
                 pin_orientation, pin_sqrt,
             )
         end
-        new_norm = _weighted_norm(ws.residual, n_joint, joint_weight, ws.weighted, n_joint, pin_width)
+        new_norm = _weighted_norm(ws.residual, n_con, joint_weight, ws.weighted, n_con, pin_width)
 
         if isfinite(new_norm) && new_norm < old_norm * (1.0 + ACCEPT_REL)
             _accept_trial!(ws, slots)
@@ -1168,15 +1304,13 @@ function _solve_plan!(
                 break
             end
         else
-            t6 = trace.enabled ? time_ns() : UInt64(0)
-            _project_current!(ws, slots)
-            _add_phase!(trace, "pose_update", trace.enabled ? (time_ns() - t6) * 1e-9 : 0.0)
             trace.rejected_steps += 1
             lam = min(lam * 4.0, LAM_MAX)
         end
     end
 
     if !numerical_failure
+        _renormalize_quats!(ws, slots)
         _joint_norms!(per_joint_out, model, ws, plan)
         s2 = 0.0
         mx = 0.0
@@ -1222,7 +1356,7 @@ function _solve_plan!(
 end
 
 function _collect_poses!(
-    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}},
+    poses::Dict{Int,Tuple{SVector{3,Float64},SVector{4,Float64}}},
     model::PreparedModelJL,
     ws::WorkspaceJL,
     body_ids::Vector{Int},
@@ -1230,7 +1364,7 @@ function _collect_poses!(
     empty!(poses)
     @inbounds for bid in body_ids
         slot = model.slot_of[bid]
-        poses[bid] = (ws.origin[slot], ws.rotation[slot])
+        poses[bid] = (ws.origin[slot], ws.quat[slot])
     end
     return poses
 end
@@ -1259,7 +1393,6 @@ function solve_assembly!(
 
     use_sparse = (linear_solver == "sparse" || linear_solver == "superlu")
     z3 = zero(SVector{3,Float64})
-    I3 = SMatrix{3,3,Float64,9}(I)
 
     if model.n_joints == 0
         trace.joint_feasible = true
@@ -1279,7 +1412,7 @@ function solve_assembly!(
         r = _solve_plan!(
             model, ws, plan, trace, per_joint;
             max_iters=max_iters, tol=tol, joint_weight=joint_weight,
-            has_pin=false, pin_body_id=0, pin_target_o=z3, pin_target_R=I3,
+            has_pin=false, pin_body_id=0, pin_target_o=z3, pin_target_q=QUAT_ID,
             pin_weight=0.0, pin_orientation=true, use_sparse=use_sparse,
         )
         overall_finite = overall_finite && r.finite
@@ -1321,7 +1454,7 @@ function solve_drag!(
     ws::WorkspaceJL,
     dragged_body_id::Int,
     target_o::SVector{3,Float64},
-    target_R::SMatrix{3,3,Float64,9};
+    target_q::SVector{4,Float64};
     max_iters::Int=12,
     tol::Float64=1e-6,
     pin_weight::Float64=1.0,
@@ -1378,7 +1511,7 @@ function solve_drag!(
     r = _solve_plan!(
         model, ws, plan, trace, per_joint;
         max_iters=max_iters, tol=tol, joint_weight=joint_weight,
-        has_pin=true, pin_body_id=dragged_body_id, pin_target_o=target_o, pin_target_R=target_R,
+        has_pin=true, pin_body_id=dragged_body_id, pin_target_o=target_o, pin_target_q=target_q,
         pin_weight=pin_weight, pin_orientation=pin_orientation, use_sparse=use_sparse,
     )
 

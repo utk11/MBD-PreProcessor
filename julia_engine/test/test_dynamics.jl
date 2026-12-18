@@ -4,17 +4,29 @@ using StaticArrays
 using Statistics
 using Printf
 
-include(joinpath(@__DIR__, "..", "src", "SO3.jl"))
-using .SO3
-include(joinpath(@__DIR__, "..", "src", "Constraints.jl"))
+if !@isdefined(Quat)
+    include(joinpath(@__DIR__, "..", "src", "Quat.jl"))
+end
+using .Quat
+if !@isdefined(Constraints)
+    include(joinpath(@__DIR__, "..", "src", "Constraints.jl"))
+end
 using .Constraints
-include(joinpath(@__DIR__, "..", "src", "LinearSolvers.jl"))
+if !@isdefined(LinearSolvers)
+    include(joinpath(@__DIR__, "..", "src", "LinearSolvers.jl"))
+end
 using .LinearSolvers
-include(joinpath(@__DIR__, "..", "src", "Engine.jl"))
+if !@isdefined(Engine)
+    include(joinpath(@__DIR__, "..", "src", "Engine.jl"))
+end
 using .Engine
-include(joinpath(@__DIR__, "..", "src", "Dynamics.jl"))
+if !@isdefined(Dynamics)
+    include(joinpath(@__DIR__, "..", "src", "Dynamics.jl"))
+end
 using .Dynamics
-include(joinpath(@__DIR__, "..", "bench", "chain_models.jl"))
+if !@isdefined(make_fourbar_chain_model)
+    include(joinpath(@__DIR__, "..", "bench", "chain_models.jl"))
+end
 
 BLAS.set_num_threads(1)
 
@@ -36,84 +48,80 @@ at (0, 0, 0) about horizontal axis +Y. COM is at (0, 0, -lz/2) at theta = 0.
 If `duplicate_joint=true`, adds a second identical revolute joint for redundancy testing.
 """
 function make_box_pendulum(lz::Float64=1.0; duplicate_joint::Bool=false)::PreparedModelJL
-    I3 = SMatrix{3,3,Float64,9}(I)
     axY = SVector(0.0, 1.0, 0.0)
     d = 0.5 * lz
     if !duplicate_joint
         plan = ComponentPlanJL(
-            [1], ["hinge"], [1], [2], [0], [6], reshape([-1, 0], 1, 2), 6, 6,
+            [1], ["hinge"], [1], [2], [0], [5], reshape([-1, 0], 1, 2), 5, 7,
         )
         return PreparedModelJL(
-            2, 1, [1], Dict(1 => 2), [1], [2], [JT_REVOLUTE], [6],
+            2, 1, [1], Dict(1 => 2), [1], [2], [JT_REVOLUTE], [5],
             [zero(SVector{3,Float64})], [SVector(0.0, 0.0, d)],
-            [I3], [I3], [axY], [plan], plan,
+            [QUAT_ID], [QUAT_ID], [axY], [plan], plan,
         )
     else
         plan = ComponentPlanJL(
-            [1, 2], ["hinge1", "hinge2"], [1], [2], [0, 6], [6, 6],
-            [-1 0; -1 0], 12, 6,
+            [1, 2], ["hinge1", "hinge2"], [1], [2], [0, 5], [5, 5],
+            [-1 0; -1 0], 10, 7,
         )
         return PreparedModelJL(
-            2, 2, [1], Dict(1 => 2), [1, 1], [2, 2], [JT_REVOLUTE, JT_REVOLUTE], [6, 6],
+            2, 2, [1], Dict(1 => 2), [1, 1], [2, 2], [JT_REVOLUTE, JT_REVOLUTE], [5, 5],
             [zero(SVector{3,Float64}), zero(SVector{3,Float64})],
             [SVector(0.0, 0.0, d), SVector(0.0, 0.0, d)],
-            [I3, I3], [I3, I3], [axY, axY], [plan], plan,
+            [QUAT_ID, QUAT_ID], [QUAT_ID, QUAT_ID], [axY, axY], [plan], plan,
         )
     end
 end
 
 function set_pendulum_angle!(ws::WorkspaceJL, lz::Float64, theta::Float64)
-    I3 = SMatrix{3,3,Float64,9}(I)
-    R = exp_so3(SVector(0.0, theta, 0.0))
+    q = qfrom_axis_angle(SVector(0.0, 1.0, 0.0), theta)
     ws.origin[1] = zero(SVector{3,Float64})
-    ws.rotation[1] = I3
-    ws.origin[2] = R * SVector(0.0, 0.0, -0.5 * lz)
-    ws.rotation[2] = R
+    ws.quat[1] = QUAT_ID
+    ws.origin[2] = qrotate(q, SVector(0.0, 0.0, -0.5 * lz))
+    ws.quat[2] = q
 end
 
 """Double pendulum: two rods of length L=1m hanging along -Z, hinged about +Y."""
 function make_double_pendulum()::PreparedModelJL
-    I3 = SMatrix{3,3,Float64,9}(I)
     axY = SVector(0.0, 1.0, 0.0)
     plan = ComponentPlanJL(
         [1, 2], ["J1", "J2"],
         [1, 2], [2, 3],
-        [0, 6], [6, 6],
-        [-1 0; 0 6], 12, 12,
+        [0, 5], [5, 5],
+        [-1 0; 0 7], 10, 14,
     )
     return PreparedModelJL(
         3, 2, [1, 2], Dict(1 => 2, 2 => 3),
-        [1, 2], [2, 3], [JT_REVOLUTE, JT_REVOLUTE], [6, 6],
+        [1, 2], [2, 3], [JT_REVOLUTE, JT_REVOLUTE], [5, 5],
         [SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, -0.5)],
         [SVector(0.0, 0.0, 0.5), SVector(0.0, 0.0, 0.5)],
-        [I3, I3], [I3, I3], [axY, axY],
+        [QUAT_ID, QUAT_ID], [QUAT_ID, QUAT_ID], [axY, axY],
         [plan], plan,
     )
 end
 
 function set_double_pendulum!(ws::WorkspaceJL, th1::Float64, th2::Float64)
-    I3 = SMatrix{3,3,Float64,9}(I)
-    R1 = exp_so3(SVector(0.0, th1, 0.0))
-    R2 = exp_so3(SVector(0.0, th2, 0.0))
+    q1 = qfrom_axis_angle(SVector(0.0, 1.0, 0.0), th1)
+    q2 = qfrom_axis_angle(SVector(0.0, 1.0, 0.0), th2)
     ws.origin[1] = zero(SVector{3,Float64})
-    ws.rotation[1] = I3
-    ws.origin[2] = R1 * SVector(0.0, 0.0, -0.5)
-    ws.rotation[2] = R1
-    elbow = R1 * SVector(0.0, 0.0, -1.0)
-    ws.origin[3] = elbow + R2 * SVector(0.0, 0.0, -0.5)
-    ws.rotation[3] = R2
+    ws.quat[1] = QUAT_ID
+    ws.origin[2] = qrotate(q1, SVector(0.0, 0.0, -0.5))
+    ws.quat[2] = q1
+    elbow = qrotate(q1, SVector(0.0, 0.0, -1.0))
+    ws.origin[3] = elbow + qrotate(q2, SVector(0.0, 0.0, -0.5))
+    ws.quat[3] = q2
 end
 
 """Single free body (no joints, no constraints)."""
 function make_free_body_model()::PreparedModelJL
     plan = ComponentPlanJL(
-        Int[], String[], [1], [2], Int[], Int[], Matrix{Int}(undef, 0, 2), 0, 6,
+        Int[], String[], [1], [2], Int[], Int[], Matrix{Int}(undef, 0, 2), 0, 7,
     )
     return PreparedModelJL(
         2, 0, [1], Dict(1 => 2),
         Int[], Int[], Int32[], Int[],
         SVector{3,Float64}[], SVector{3,Float64}[],
-        SMatrix{3,3,Float64,9}[], SMatrix{3,3,Float64,9}[],
+        SVector{4,Float64}[], SVector{4,Float64}[],
         SVector{3,Float64}[],
         ComponentPlanJL[], plan,
     )
@@ -333,9 +341,9 @@ end
         dyn = make_dynamics(model, params)
 
         ws.origin[1] = zero(SVector{3,Float64})
-        ws.rotation[1] = I3
+        ws.quat[1] = QUAT_ID
         ws.origin[2] = SVector(0.1, -0.2, 0.3)
-        ws.rotation[2] = exp_so3(SVector(0.2, -0.3, 0.4))
+        ws.quat[2] = qfrom_rotvec(SVector(0.2, -0.3, 0.4))
         _reset_vels!(dyn)
         v0 = SVector(1.2, -0.7, 0.5)
         w0 = SVector(1.5, 0.8, -0.6)
@@ -343,7 +351,8 @@ end
         dyn.state.omega[2] = w0
 
         p0 = m_body * v0
-        Iw0 = ws.rotation[2] * Ib * transpose(ws.rotation[2])
+        R0 = quat_to_mat(ws.quat[2])
+        Iw0 = R0 * Ib * transpose(R0)
         L0 = Iw0 * w0
 
         h = 1e-3
@@ -351,7 +360,8 @@ end
         @test res.finite && !res.failed
 
         p_end = m_body * dyn.state.v[2]
-        Iw_end = ws.rotation[2] * Ib * transpose(ws.rotation[2])
+        R_end = quat_to_mat(ws.quat[2])
+        Iw_end = R_end * Ib * transpose(R_end)
         L_end = Iw_end * dyn.state.omega[2]
 
         p_rel_err = norm(p_end - p0) / norm(p0)
@@ -395,7 +405,7 @@ end
         max_vel_diff = 0.0
         for s in dyn_d.all_movable_slots
             max_pos_diff = max(max_pos_diff, norm(ws_d.origin[s] - ws_s.origin[s]))
-            max_rot_diff = max(max_rot_diff, norm(ws_d.rotation[s] - ws_s.rotation[s]))
+            max_rot_diff = max(max_rot_diff, norm(quat_to_mat(ws_d.quat[s]) - quat_to_mat(ws_s.quat[s])))
             max_vel_diff = max(max_vel_diff, norm(dyn_d.state.v[s] - dyn_s.state.v[s]))
             max_vel_diff = max(max_vel_diff, norm(dyn_d.state.omega[s] - dyn_s.state.omega[s]))
         end
@@ -451,8 +461,8 @@ end
             forces=[ef], torques=[et],
         )
         dyn = make_dynamics(model, params)
-        ws.origin[1] = zero(SVector{3,Float64}); ws.rotation[1] = I3
-        ws.origin[2] = zero(SVector{3,Float64}); ws.rotation[2] = I3
+        ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
+        ws.origin[2] = zero(SVector{3,Float64}); ws.quat[2] = QUAT_ID
         _reset_vels!(dyn)
 
         h = 1e-3
@@ -478,5 +488,74 @@ end
         ke0, pe0 = compute_energies(ws_p, dyn_damp)
         res_damp = step_dynamics!(model_p, ws_p, dyn_damp, 1e-3, 1000; linear_solver="dense")
         @test (res_damp.kinetic_energy + res_damp.potential_energy) < (ke0 + pe0) - 0.1
+    end
+
+    @testset "(h) DISTANCE joint simple pendulum period (< 0.5%)" begin
+        # Massless rod of length L = 1.0 m from ground origin to point-mass body COM
+        L = 1.0
+        g_mag = 9.81
+        axZ = SVector(0.0, 0.0, 1.0)
+        plan = ComponentPlanJL([1], ["rod"], [1], [2], [0], [1], reshape([-1, 0], 1, 2), 1, 7)
+        model = PreparedModelJL(
+            2, 1, [1], Dict(1 => 2), [1], [2], [JT_DISTANCE], [1],
+            [zero(SVector{3,Float64})], [zero(SVector{3,Float64})],
+            [QUAT_ID], [QUAT_ID], [axZ], [plan], plan, [L],
+        )
+        ws = make_workspace(model)
+        I3 = SMatrix{3,3,Float64,9}(I)
+        I_bob = SMatrix{3,3,Float64,9}(Diagonal(SVector(1e-4, 1e-4, 1e-4)))
+        params = make_dynamics_params(
+            model, [0.0, 1.0], [I3, I_bob];
+            gravity=SVector(0.0, 0.0, -g_mag),
+        )
+        dyn = make_dynamics(model, params)
+
+        theta0 = 0.05
+        ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
+        ws.origin[2] = SVector(L * sin(theta0), 0.0, -L * cos(theta0)); ws.quat[2] = QUAT_ID
+        _reset_vels!(dyn)
+
+        # Measure full period from downward-to-negative zero crossings of x
+        h = 1e-3
+        crossings = Float64[]
+        prev_x = ws.origin[2][1]
+        prev_t = 0.0
+        max_drift = 0.0
+        for _ in 1:4500
+            r = step_dynamics!(model, ws, dyn, h, 1; linear_solver="dense")
+            @test r.finite && !r.failed
+            max_drift = max(max_drift, r.max_pos_drift_after)
+            cur_x = ws.origin[2][1]
+            cur_t = dyn.state.t
+            if prev_x > 0.0 && cur_x <= 0.0
+                # Linear interpolation of crossing time
+                t_cross = prev_t + (prev_x / (prev_x - cur_x)) * (cur_t - prev_t)
+                push!(crossings, t_cross)
+            end
+            prev_x = cur_x
+            prev_t = cur_t
+            length(crossings) >= 2 && break
+        end
+        @test length(crossings) >= 2
+        T_sim = crossings[2] - crossings[1]
+        T_exact = 2.0 * pi * sqrt(L / g_mag) * (1.0 + theta0^2 / 16.0)
+        rel_err = abs(T_sim - T_exact) / T_exact
+        @info @sprintf("(h) DISTANCE pendulum: T_sim=%.5f s, T_exact=%.5f s, rel_err=%.4f%%, max_drift=%.2e",
+                       T_sim, T_exact, 100.0 * rel_err, max_drift)
+        @test rel_err < 0.005
+        @test max_drift < 1e-9
+
+        # Zero allocations in steady state for DISTANCE dynamics (dense & sparse)
+        for solver in ("dense", "sparse")
+            for _ in 1:2
+                ws.origin[2] = SVector(L * sin(theta0), 0.0, -L * cos(theta0)); ws.quat[2] = QUAT_ID
+                _reset_vels!(dyn)
+                step_dynamics!(model, ws, dyn, h, 3; linear_solver=solver)
+            end
+            ws.origin[2] = SVector(L * sin(theta0), 0.0, -L * cos(theta0)); ws.quat[2] = QUAT_ID
+            _reset_vels!(dyn)
+            bytes = @allocated step_dynamics!(model, ws, dyn, h, 5; linear_solver=solver)
+            @test bytes == 0
+        end
     end
 end

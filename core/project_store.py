@@ -271,6 +271,7 @@ def build_payload(document, project_path: str, step_file: str) -> dict:
             "rotation_matrix": _mat(frame.rotation_matrix),
             "parent_body_id": None if parent is None else int(parent),
             "coordinates": document.frame_coordinates.get(name, "reference_geometry" if parent is not None else "world"),
+            "created_by": str(getattr(frame, "created_by", "user") or "user"),
         })
     joints = []
     for joint in document.joints.values():
@@ -286,6 +287,7 @@ def build_payload(document, project_path: str, step_file: str) -> dict:
             "is_motorized": bool(joint.is_motorized),
             "motor_type": joint.motor_type.name if joint.is_motorized and joint.motor_type is not None else None,
             "motor_value": float(joint.motor_value) if joint.is_motorized else 0.0,
+            "created_by": str(getattr(joint, "created_by", "user") or "user"),
         }
         if joint.marker1 is not None:
             entry["marker1"] = _frame_record(joint.marker1)
@@ -303,6 +305,8 @@ def build_payload(document, project_path: str, step_file: str) -> dict:
             entry["marker2_axis"] = str(joint.marker2_axis)
         if joint.marker2_flip:
             entry["marker2_flip"] = True
+        if getattr(joint, "length", None) is not None:
+            entry["length"] = float(joint.length)
         joints.append(entry)
     return {
         "schema_version": PROJECT_SCHEMA_VERSION,
@@ -361,6 +365,7 @@ def apply_project(document, loaded: LoadedProject) -> List[str]:
             name=entry["name"],
             origin=np.array(entry["origin"], dtype=float),
             rotation_matrix=np.array(entry["rotation_matrix"], dtype=float),
+            created_by=str(entry.get("created_by") or "user"),
         )
         parent = entry.get("parent_body_id")
         coordinates = entry.get("coordinates")
@@ -389,6 +394,8 @@ def apply_project(document, loaded: LoadedProject) -> List[str]:
             body2_id=int(entry["body2_id"]),
             frame=frame,
             axis=entry.get("axis", "+Z"),
+            created_by=str(entry.get("created_by") or "user"),
+            length=None if entry.get("length") is None else float(entry["length"]),
         )
         marker1 = entry.get("marker1")
         marker2 = entry.get("marker2")
@@ -512,6 +519,15 @@ def _validate_collections(data: dict, schema: int) -> None:
                 raise ProjectValidationError(f"Joint '{name}' must record both marker frames or neither.")
             if joint.get("is_motorized") and joint.get("motor_type") not in (None, "VELOCITY", "TORQUE", "POSITION"):
                 raise ProjectValidationError(f"Joint '{name}' has an unknown motor type.")
+            if joint.get("length") is not None:
+                try:
+                    lval = float(joint["length"])
+                except (ValueError, TypeError) as exc:
+                    raise ProjectValidationError(f"Joint '{name}' length must be numeric.") from exc
+                if not np.isfinite(lval) or lval <= 1e-9:
+                    raise ProjectValidationError(f"Joint '{name}' length must be > 1e-9 m.")
+            elif joint["type"] == "DISTANCE":
+                raise ProjectValidationError(f"DISTANCE joint '{name}' is missing its length.")
     frame_names = set()
     for frame in frames:
         name = frame.get("name")

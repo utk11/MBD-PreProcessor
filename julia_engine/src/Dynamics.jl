@@ -3,7 +3,7 @@ module Dynamics
 using LinearAlgebra
 using SparseArrays
 using StaticArrays
-using ..SO3
+using ..Quat
 using ..Constraints
 using ..Engine
 
@@ -28,8 +28,8 @@ struct ForceElementJL
     slot2::Int
     m1_origin::SVector{3,Float64}
     m2_origin::SVector{3,Float64}
-    m1_R::SMatrix{3,3,Float64,9}
-    m2_R::SMatrix{3,3,Float64,9}
+    m1_q::SVector{4,Float64}
+    m2_q::SVector{4,Float64}
     # RSDA right-handed orthonormal basis in marker frame: e1 x e2 = axis_local
     axis_local::SVector{3,Float64}
     e1_local::SVector{3,Float64}
@@ -204,13 +204,14 @@ Per-component precomputed incidence topology, vector buffers, and lazy dense/spa
 mutable struct ComponentDynCache
     plan::ComponentPlanJL
     m::Int
-    n::Int
+    n::Int                      # 6 * n_movable (velocity unknowns)
+    vel_col::Matrix{Int}        # (n_local_joints, 2), 0-based velocity col (multiple of 6) or -1
     # Incident joints per movable body index (1..n_bod)
     inc_ptr::Vector{Int}
     inc_joint::Vector{Int}      # global joint index k
     inc_ep::Vector{Int8}        # 1 or 2
     inc_row0::Vector{Int}       # 0-based row offset in component
-    inc_w::Vector{Int8}         # 3 or 6
+    inc_w::Vector{Int8}         # 3, 4, 5, or 6
     # Upper-triangle joint pairs sharing the same movable body: for each p in inc(b),
     # pair_ptr[p]:(pair_ptr[p+1]-1) lists q in inc(b) with inc_row0[q] >= inc_row0[p]
     pair_ptr::Vector{Int}
@@ -248,9 +249,12 @@ mutable struct DynamicsWorkspaceJL
     slot_to_mov::Vector{Int}
     implicit_cache::Union{Nothing,ImplicitElementCache}
     element_outputs::Vector{ForceElementOutputJL}
+    # Per-joint 6x6 velocity Jacobian blocks G_k = [∂r/∂p, (∂r/∂q)*H(q)]
+    vblocks1::Vector{SMatrix{6,6,Float64,36}}
+    vblocks2::Vector{SMatrix{6,6,Float64,36}}
     # Reusable output containers (zero allocations in steady state)
     phases_s::Dict{String,Float64}
-    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
+    poses::Dict{Int,Tuple{SVector{3,Float64},SVector{4,Float64}}}
     velocities::Dict{Int,Tuple{SVector{3,Float64},SVector{3,Float64}}}
 end
 
@@ -275,7 +279,7 @@ struct DynamicsResultJL
     linear_solver::String
     wall_s::Float64
     phases_s::Dict{String,Float64}
-    poses::Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}
+    poses::Dict{Int,Tuple{SVector{3,Float64},SVector{4,Float64}}}
     velocities::Dict{Int,Tuple{SVector{3,Float64},SVector{3,Float64}}}
     element_outputs::Vector{ForceElementOutputJL}
 end
@@ -384,20 +388,25 @@ function _build_component_dyn_cache(
     plan::ComponentPlanJL,
 )::ComponentDynCache
     m = plan.n_residual_rows
-    n = plan.ncols
     n_bod = length(plan.movable_slots)
+    n = 6 * n_bod
     n_loc = length(plan.joint_indices)
 
-    # 1. Build body -> incident (joint, endpoint) adjacency
+    # 1. Build body -> incident (joint, endpoint) adjacency & 6-col velocity scatter map
+    vel_col = fill(-1, n_loc, 2)
     counts = zeros(Int, n_bod)
     @inbounds for local_i in 1:n_loc
         c1 = plan.scatter_col[local_i, 1]
         if c1 >= 0
-            counts[div(c1, 6) + 1] += 1
+            b = div(c1, 7) + 1
+            counts[b] += 1
+            vel_col[local_i, 1] = 6 * (b - 1)
         end
         c2 = plan.scatter_col[local_i, 2]
         if c2 >= 0
-            counts[div(c2, 6) + 1] += 1
+            b = div(c2, 7) + 1
+            counts[b] += 1
+            vel_col[local_i, 2] = 6 * (b - 1)
         end
     end
 
@@ -419,7 +428,7 @@ function _build_component_dyn_cache(
         w = Int8(model.n_rows[k])
         c1 = plan.scatter_col[local_i, 1]
         if c1 >= 0
-            b = div(c1, 6) + 1
+            b = div(c1, 7) + 1
             pos = cursor[b]
             inc_joint[pos] = k
             inc_ep[pos] = Int8(1)
@@ -429,7 +438,7 @@ function _build_component_dyn_cache(
         end
         c2 = plan.scatter_col[local_i, 2]
         if c2 >= 0
-            b = div(c2, 6) + 1
+            b = div(c2, 7) + 1
             pos = cursor[b]
             inc_joint[pos] = k
             inc_ep[pos] = Int8(2)
@@ -463,27 +472,36 @@ function _build_component_dyn_cache(
         end
     end
 
-    # 3. Build 3-row regularization groups covering 1..m
+    # 3. Build regularization groups (translational vs rotational rows per joint)
     reg_start = Int[]
     reg_end = Int[]
     @inbounds for local_i in 1:n_loc
+        k = plan.joint_indices[local_i]
+        jt = model.joint_type[k]
         r0 = plan.row_offset[local_i]
         w = plan.row_counts[local_i]
-        if w <= 3
-            if w > 0
-                push!(reg_start, r0 + 1)
-                push!(reg_end, r0 + w)
-            end
-        else
-            push!(reg_start, r0 + 1)
-            push!(reg_end, r0 + 3)
-            push!(reg_start, r0 + 4)
-            push!(reg_end, r0 + w)
+        if jt == JT_FIXED
+            push!(reg_start, r0 + 1); push!(reg_end, r0 + 3)
+            push!(reg_start, r0 + 4); push!(reg_end, r0 + 6)
+        elseif jt == JT_REVOLUTE
+            push!(reg_start, r0 + 1); push!(reg_end, r0 + 3)
+            push!(reg_start, r0 + 4); push!(reg_end, r0 + 5)
+        elseif jt == JT_PRISMATIC
+            push!(reg_start, r0 + 1); push!(reg_end, r0 + 2)
+            push!(reg_start, r0 + 3); push!(reg_end, r0 + 5)
+        elseif jt == JT_CYLINDRICAL
+            push!(reg_start, r0 + 1); push!(reg_end, r0 + 2)
+            push!(reg_start, r0 + 3); push!(reg_end, r0 + 4)
+        elseif jt == JT_PLANAR
+            push!(reg_start, r0 + 1); push!(reg_end, r0 + 1)
+            push!(reg_start, r0 + 2); push!(reg_end, r0 + 3)
+        elseif w > 0
+            push!(reg_start, r0 + 1); push!(reg_end, r0 + w)
         end
     end
 
     return ComponentDynCache(
-        plan, m, n,
+        plan, m, n, vel_col,
         inc_ptr, inc_joint, inc_ep, inc_row0, inc_w,
         pair_ptr, pair_q, pair_same,
         reg_start, reg_end,
@@ -559,7 +577,7 @@ function make_dynamics(
         "pos_stabilize" => 0.0,
         "vel_reproject" => 0.0,
     )
-    poses = Dict{Int,Tuple{SVector{3,Float64},SMatrix{3,3,Float64,9}}}()
+    poses = Dict{Int,Tuple{SVector{3,Float64},SVector{4,Float64}}}()
     sizehint!(poses, max(length(all_bids), 1))
     velocities = Dict{Int,Tuple{SVector{3,Float64},SVector{3,Float64}}}()
     sizehint!(velocities, max(length(all_bids), 1))
@@ -573,6 +591,7 @@ function make_dynamics(
     el_outputs = ForceElementOutputJL[_zero_element_output(el.etype) for el in params.force_elements]
 
     z33 = zero(SMatrix{3,3,Float64,9})
+    z66 = zero(SMatrix{6,6,Float64,36})
     return DynamicsWorkspaceJL(
         params, st, all_slots, all_bids, comp_caches,
         fill(z33, n_slots),
@@ -584,6 +603,8 @@ function make_dynamics(
         slot_to_mov,
         implicit_cache,
         el_outputs,
+        fill(z66, max(model.n_joints, 1)),
+        fill(z66, max(model.n_joints, 1)),
         phases_s, poses, velocities,
     )
 end
@@ -654,21 +675,59 @@ end
     end
 end
 
-"""Compute `out = G * u` directly from per-joint 6x6 blocks (allocation-free)."""
+@inline function _rot_tensor(
+    q::SVector{4,Float64},
+    M::SMatrix{3,3,Float64,9},
+)::SMatrix{3,3,Float64,9}
+    R = quat_to_mat(q)
+    return R * M * transpose(R)
+end
+
+"""Evaluate joint residuals and (when requested) 6x6 velocity Jacobian blocks G = [∂r/∂p, (∂r/∂q)*H(q)]."""
+function _evaluate_vel_plan!(
+    model::PreparedModelJL,
+    ws::WorkspaceJL,
+    plan::ComponentPlanJL,
+    dyn::DynamicsWorkspaceJL,
+    write_blocks::Bool,
+)
+    Engine.evaluate_plan!(
+        model, ws.origin, ws.quat, plan,
+        ws.residual, ws.blocks1, ws.blocks2, write_blocks,
+    )
+    if write_blocks
+        vb1 = dyn.vblocks1
+        vb2 = dyn.vblocks2
+        b1 = ws.blocks1
+        b2 = ws.blocks2
+        q = ws.quat
+        s1 = model.slot1
+        s2 = model.slot2
+        @inbounds for k in plan.joint_indices
+            vb1[k] = quat_block_to_vel(b1[k], q[s1[k]])
+            vb2[k] = quat_block_to_vel(b2[k], q[s2[k]])
+        end
+    end
+    return nothing
+end
+
+"""Compute `out = G * u` directly from per-joint 6x6 velocity Jacobian blocks (allocation-free)."""
 function _mul_G_u!(
     out::Vector{Float64},
-    plan::ComponentPlanJL,
+    cc::ComponentDynCache,
     model::PreparedModelJL,
     blocks1::Vector{SMatrix{6,6,Float64,36}},
     blocks2::Vector{SMatrix{6,6,Float64,36}},
     u::Vector{Float64},
 )
+    plan = cc.plan
+    vcol = cc.vel_col
     @inbounds for local_i in eachindex(plan.joint_indices)
         k = plan.joint_indices[local_i]
         row0 = plan.row_offset[local_i]
         w = model.n_rows[k]
-        c1 = plan.scatter_col[local_i, 1]
-        c2 = plan.scatter_col[local_i, 2]
+        c1 = vcol[local_i, 1]
+        c2 = vcol[local_i, 2]
         acc = zero(SVector{6,Float64})
         if c1 >= 0
             u1 = SVector{6,Float64}(
@@ -688,10 +747,10 @@ function _mul_G_u!(
     end
 end
 
-"""Compute `du = M^-1 * G' * lambda` directly from per-joint 6x6 blocks (allocation-free)."""
+"""Compute `du = M^-1 * G' * lambda` directly from per-joint 6x6 velocity blocks (allocation-free)."""
 function _mul_invM_Gt_lam!(
     du::Vector{Float64},
-    plan::ComponentPlanJL,
+    cc::ComponentDynCache,
     model::PreparedModelJL,
     blocks1::Vector{SMatrix{6,6,Float64,36}},
     blocks2::Vector{SMatrix{6,6,Float64,36}},
@@ -699,7 +758,9 @@ function _mul_invM_Gt_lam!(
     inv_Iw::Vector{SMatrix{3,3,Float64,9}},
     lam::Vector{Float64},
 )
-    n = plan.ncols
+    plan = cc.plan
+    vcol = cc.vel_col
+    n = cc.n
     @inbounds for i in 1:n
         du[i] = 0.0
     end
@@ -707,25 +768,22 @@ function _mul_invM_Gt_lam!(
         k = plan.joint_indices[local_i]
         row0 = plan.row_offset[local_i]
         w = model.n_rows[k]
-        lvec = if w == 6
-            SVector{6,Float64}(
-                lam[row0 + 1], lam[row0 + 2], lam[row0 + 3],
-                lam[row0 + 4], lam[row0 + 5], lam[row0 + 6],
-            )
-        else
-            SVector{6,Float64}(
-                lam[row0 + 1], lam[row0 + 2], lam[row0 + 3],
-                0.0, 0.0, 0.0,
-            )
-        end
-        c1 = plan.scatter_col[local_i, 1]
+        lvec = SVector{6,Float64}(
+            w >= 1 ? lam[row0 + 1] : 0.0,
+            w >= 2 ? lam[row0 + 2] : 0.0,
+            w >= 3 ? lam[row0 + 3] : 0.0,
+            w >= 4 ? lam[row0 + 4] : 0.0,
+            w >= 5 ? lam[row0 + 5] : 0.0,
+            w >= 6 ? lam[row0 + 6] : 0.0,
+        )
+        c1 = vcol[local_i, 1]
         if c1 >= 0
             g1 = transpose(blocks1[k]) * lvec
             for j in 1:6
                 du[c1 + j] += g1[j]
             end
         end
-        c2 = plan.scatter_col[local_i, 2]
+        c2 = vcol[local_i, 2]
         if c2 >= 0
             g2 = transpose(blocks2[k]) * lvec
             for j in 1:6
@@ -1511,8 +1569,7 @@ function compute_energies(
         m = params.mass[s]
         v = state.v[s]
         w = state.omega[s]
-        R = ws.rotation[s]
-        wb = transpose(R) * w
+        wb = qrotate_inv(ws.quat[s], w)
         ke += 0.5 * m * dot(v, v) + 0.5 * dot(wb, params.I_body[s] * wb)
         pe += -m * dot(g, ws.origin[s])
     end
@@ -1536,14 +1593,14 @@ function _populate_outputs!(
     @inbounds for i in eachindex(slots)
         s = slots[i]
         bid = bids[i]
-        poses[bid] = (ws.origin[s], ws.rotation[s])
+        poses[bid] = (ws.origin[s], ws.quat[s])
         vels[bid] = (dyn.state.v[s], dyn.state.omega[s])
     end
 end
 
 function _check_state_finite(ws::WorkspaceJL, dyn::DynamicsWorkspaceJL)::Bool
     @inbounds for s in dyn.all_movable_slots
-        if !all(isfinite, ws.origin[s]) || !all(isfinite, ws.rotation[s]) ||
+        if !all(isfinite, ws.origin[s]) || !all(isfinite, ws.quat[s]) ||
            !all(isfinite, dyn.state.v[s]) || !all(isfinite, dyn.state.omega[s])
             return false
         end
@@ -1633,10 +1690,9 @@ function step_dynamics!(
         t0 = trace_enabled ? time_ns() : UInt64(0)
         if !has_elements
             @inbounds for s in all_slots
-                R = ws.rotation[s]
-                Rt = transpose(R)
-                Iw = R * I_body[s] * Rt
-                iIw = R * inv_I_body[s] * Rt
+                q = ws.quat[s]
+                Iw = _rot_tensor(q, I_body[s])
+                iIw = _rot_tensor(q, inv_I_body[s])
                 inv_Iw[s] = iIw
                 vs = state.v[s]
                 ws_v = state.omega[s]
@@ -1647,7 +1703,7 @@ function step_dynamics!(
                 @inbounds for ef in forces
                     s = ef.slot
                     if inv_mass[s] > 0.0
-                        rw = ws.rotation[s] * ef.local_point
+                        rw = qrotate(ws.quat[s], ef.local_point)
                         f_ext[s] = f_ext[s] + ef.force
                         tau_ext[s] = tau_ext[s] + cross(rw, ef.force)
                     end
@@ -1690,11 +1746,8 @@ function step_dynamics!(
             plan = cc.plan
 
             if !(cc.factor_valid && cc.factor_is_sparse == use_sparse)
-                Engine.evaluate_plan!(
-                    model, ws.origin, ws.rotation, plan,
-                    ws.residual, ws.blocks1, ws.blocks2, true,
-                )
-                ok_fac = _factor_schur!(cc, ws.blocks1, ws.blocks2, inv_mass, inv_Iw, eps, use_sparse)
+                _evaluate_vel_plan!(model, ws, plan, dyn, true)
+                ok_fac = _factor_schur!(cc, dyn.vblocks1, dyn.vblocks2, inv_mass, inv_Iw, eps, use_sparse)
                 if !ok_fac
                     linear_failures += 1
                     failed = true
@@ -1704,7 +1757,7 @@ function step_dynamics!(
             end
 
             _pack_u!(cc.u_vec, plan, state.v, state.omega)
-            _mul_G_u!(cc.rhs, plan, model, ws.blocks1, ws.blocks2, cc.u_vec)
+            _mul_G_u!(cc.rhs, cc, model, dyn.vblocks1, dyn.vblocks2, cc.u_vec)
             vb, fin_vb = _max_abs_finite(cc.rhs, m)
             if !fin_vb
                 failed = true
@@ -1728,7 +1781,7 @@ function step_dynamics!(
             end
 
             _mul_invM_Gt_lam!(
-                cc.du_vec, plan, model, ws.blocks1, ws.blocks2,
+                cc.du_vec, cc, model, dyn.vblocks1, dyn.vblocks2,
                 inv_mass, inv_Iw, cc.lambda,
             )
             for (idx, slot) in enumerate(plan.movable_slots)
@@ -1747,29 +1800,17 @@ function step_dynamics!(
         failed && break
 
         # -----------------------------------------------------------------
-        # 3. Position integration: x <- x + h v+, R <- project_to_so3(exp(h w+) R)
+        # 3. Position integration: x <- x + h v+, q <- normalize(q + h H(q) w+)
         # -----------------------------------------------------------------
         t0 = trace_enabled ? time_ns() : UInt64(0)
-        if !has_elements
-            @inbounds for s in all_slots
-                if has_forces
-                    ws.trial_origin[s] = ws.origin[s]
-                    ws.trial_rotation[s] = ws.rotation[s]
-                end
-                ws.origin[s] = ws.origin[s] + h * state.v[s]
-                ws.rotation[s] = project_to_so3(exp_so3(h * state.omega[s]) * ws.rotation[s])
+        @inbounds for s in all_slots
+            if has_forces
+                ws.trial_origin[s] = ws.origin[s]
+                ws.trial_quat[s] = ws.quat[s]
             end
-        else
-            @inbounds for s in all_slots
-                if has_forces
-                    ws.trial_origin[s] = ws.origin[s]
-                    ws.trial_rotation[s] = ws.rotation[s]
-                end
-                # Positions advance with u+ for every body (symplectic Euler);
-                # the element scheme in step 1b is built for this update.
-                ws.origin[s] = ws.origin[s] + h * state.v[s]
-                ws.rotation[s] = project_to_so3(exp_so3(h * state.omega[s]) * ws.rotation[s])
-            end
+            ws.origin[s] = ws.origin[s] + h * state.v[s]
+            q = ws.quat[s]
+            ws.quat[s] = qnormalize(q + h * (qvel_map(q) * state.omega[s]))
         end
         @inbounds for ci in eachindex(comp_caches)
             comp_caches[ci].factor_valid = false
@@ -1797,10 +1838,7 @@ function step_dynamics!(
             use_fresh_G = false
 
             for iter in 0:max_stab
-                Engine.evaluate_plan!(
-                    model, ws.origin, ws.rotation, plan,
-                    ws.residual, ws.blocks1, ws.blocks2, use_fresh_G,
-                )
+                _evaluate_vel_plan!(model, ws, plan, dyn, use_fresh_G)
                 max_r, fin_r = _max_abs_finite(ws.residual, m)
                 if !fin_r
                     failed = true
@@ -1821,18 +1859,14 @@ function step_dynamics!(
                 if !use_fresh_G && iter >= 2 && max_r > 0.25 * prev_max_r
                     use_fresh_G = true
                     for slot in plan.movable_slots
-                        R = ws.rotation[slot]
-                        inv_Iw[slot] = R * inv_I_body[slot] * transpose(R)
+                        inv_Iw[slot] = _rot_tensor(ws.quat[slot], inv_I_body[slot])
                     end
-                    Engine.evaluate_plan!(
-                        model, ws.origin, ws.rotation, plan,
-                        ws.residual, ws.blocks1, ws.blocks2, true,
-                    )
+                    _evaluate_vel_plan!(model, ws, plan, dyn, true)
                 end
                 prev_max_r = max_r
 
                 if use_fresh_G
-                    ok_fac = _factor_schur!(cc, ws.blocks1, ws.blocks2, inv_mass, inv_Iw, eps, use_sparse)
+                    ok_fac = _factor_schur!(cc, dyn.vblocks1, dyn.vblocks2, inv_mass, inv_Iw, eps, use_sparse)
                     if !ok_fac
                         linear_failures += 1
                         failed = true
@@ -1854,7 +1888,7 @@ function step_dynamics!(
                 end
 
                 _mul_invM_Gt_lam!(
-                    cc.du_vec, plan, model, ws.blocks1, ws.blocks2,
+                    cc.du_vec, cc, model, dyn.vblocks1, dyn.vblocks2,
                     inv_mass, inv_Iw, cc.lambda,
                 )
                 inv_h = 1.0 / h
@@ -1866,15 +1900,16 @@ function step_dynamics!(
                     dw = SVector{3,Float64}(
                         cc.du_vec[col + 4], cc.du_vec[col + 5], cc.du_vec[col + 6]
                     )
-                    p_new, R_new = apply_increment(ws.origin[slot], ws.rotation[slot], dp, dw)
-                    R_proj = project_to_so3(R_new)
+                    p_new = ws.origin[slot] + dp
+                    q = ws.quat[slot]
+                    q_new = qnormalize(q + qvel_map(q) * dw)
                     ws.origin[slot] = p_new
-                    ws.rotation[slot] = R_proj
+                    ws.quat[slot] = q_new
                     if !use_fresh_G
                         state.v[slot] = state.v[slot] + inv_h * dp
                         state.omega[slot] = state.omega[slot] + inv_h * dw
                     else
-                        inv_Iw[slot] = R_proj * inv_I_body[slot] * transpose(R_proj)
+                        inv_Iw[slot] = _rot_tensor(q_new, inv_I_body[slot])
                     end
                 end
                 if use_fresh_G
@@ -1900,14 +1935,10 @@ function step_dynamics!(
             plan = cc.plan
 
             for slot in plan.movable_slots
-                R = ws.rotation[slot]
-                inv_Iw[slot] = R * inv_I_body[slot] * transpose(R)
+                inv_Iw[slot] = _rot_tensor(ws.quat[slot], inv_I_body[slot])
             end
-            Engine.evaluate_plan!(
-                model, ws.origin, ws.rotation, plan,
-                ws.residual, ws.blocks1, ws.blocks2, true,
-            )
-            ok_fac = _factor_schur!(cc, ws.blocks1, ws.blocks2, inv_mass, inv_Iw, eps, use_sparse)
+            _evaluate_vel_plan!(model, ws, plan, dyn, true)
+            ok_fac = _factor_schur!(cc, dyn.vblocks1, dyn.vblocks2, inv_mass, inv_Iw, eps, use_sparse)
             if !ok_fac
                 linear_failures += 1
                 failed = true
@@ -1916,7 +1947,7 @@ function step_dynamics!(
             end
 
             _pack_u!(cc.u_vec, plan, state.v, state.omega)
-            _mul_G_u!(cc.rhs, plan, model, ws.blocks1, ws.blocks2, cc.u_vec)
+            _mul_G_u!(cc.rhs, cc, model, dyn.vblocks1, dyn.vblocks2, cc.u_vec)
             for i in 1:m
                 cc.rhs[i] = -cc.rhs[i]
             end
@@ -1931,7 +1962,7 @@ function step_dynamics!(
             end
 
             _mul_invM_Gt_lam!(
-                cc.du_vec, plan, model, ws.blocks1, ws.blocks2,
+                cc.du_vec, cc, model, dyn.vblocks1, dyn.vblocks2,
                 inv_mass, inv_Iw, cc.lambda,
             )
             for (idx, slot) in enumerate(plan.movable_slots)
@@ -1952,7 +1983,7 @@ function step_dynamics!(
                 cc.u_vec[col + 6] += dw[3]
             end
 
-            _mul_G_u!(cc.rhs, plan, model, ws.blocks1, ws.blocks2, cc.u_vec)
+            _mul_G_u!(cc.rhs, cc, model, dyn.vblocks1, dyn.vblocks2, cc.u_vec)
             va, fin_va = _max_abs_finite(cc.rhs, m)
             if !fin_va
                 failed = true
@@ -1974,8 +2005,8 @@ function step_dynamics!(
             @inbounds for ef in forces
                 s = ef.slot
                 if inv_mass[s] > 0.0
-                    p_old = ws.trial_origin[s] + ws.trial_rotation[s] * ef.local_point
-                    p_new = ws.origin[s] + ws.rotation[s] * ef.local_point
+                    p_old = ws.trial_origin[s] + qrotate(ws.trial_quat[s], ef.local_point)
+                    p_new = ws.origin[s] + qrotate(ws.quat[s], ef.local_point)
                     state.external_work += dot(ef.force, p_new - p_old)
                 end
             end

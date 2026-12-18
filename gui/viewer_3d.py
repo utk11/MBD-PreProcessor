@@ -276,7 +276,8 @@ class SelectableViewer3d(qtViewer3d):
                         if self.on_body_clicked:
                             self.on_body_clicked(-1)  # sentinel: clear selection
                 else:
-                    self._select_at_position(pt.x(), pt.y())
+                    append = bool(event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier))
+                    self._select_at_position(pt.x(), pt.y(), append=append)
 
             self._left_press_screen = None
             self._left_press_body_id = None
@@ -318,7 +319,14 @@ class SelectableViewer3d(qtViewer3d):
             except Exception:
                 event.accept()
 
-    def _select_at_position(self, x: int, y: int):
+    @staticmethod
+    def _invoke_feature_callback(callback, body_id: int, index: int, append: bool):
+        try:
+            callback(body_id, index, append)
+        except TypeError:
+            callback(body_id, index)
+
+    def _select_at_position(self, x: int, y: int, append: bool = False):
         """
         Perform selection at the given screen position using proper OCC selection API
 
@@ -390,7 +398,7 @@ class SelectableViewer3d(qtViewer3d):
                     if face_index >= 0:
                         print(f"✓✓ Face clicked in viewer: Body_{body_id}, Face_{face_index}")
                         if self.on_face_clicked:
-                            self.on_face_clicked(body_id, face_index)
+                            self._invoke_feature_callback(self.on_face_clicked, body_id, face_index, append)
                         else:
                             print("  WARNING: on_face_clicked callback not set!")
                     else:
@@ -402,7 +410,7 @@ class SelectableViewer3d(qtViewer3d):
                     if edge_index >= 0:
                         print(f"✓✓ Edge clicked in viewer: Body_{body_id}, Edge_{edge_index}")
                         if self.on_edge_clicked:
-                            self.on_edge_clicked(body_id, edge_index)
+                            self._invoke_feature_callback(self.on_edge_clicked, body_id, edge_index, append)
                         else:
                             print("  WARNING: on_edge_clicked callback not set!")
                     else:
@@ -414,7 +422,7 @@ class SelectableViewer3d(qtViewer3d):
                     if vertex_index >= 0:
                         print(f"✓✓ Vertex clicked in viewer: Body_{body_id}, Vertex_{vertex_index}")
                         if self.on_vertex_clicked:
-                            self.on_vertex_clicked(body_id, vertex_index)
+                            self._invoke_feature_callback(self.on_vertex_clicked, body_id, vertex_index, append)
                         else:
                             print("  WARNING: on_vertex_clicked callback not set!")
                     else:

@@ -35,13 +35,13 @@ function make_tsda(
     c::Float64=0.0,
     free_length::Float64,
     preload::Float64=0.0,
-    m1_R::SMatrix{3,3,Float64,9}=SMatrix{3,3,Float64,9}(I),
-    m2_R::SMatrix{3,3,Float64,9}=SMatrix{3,3,Float64,9}(I),
+    m1_q::SVector{4,Float64}=QUAT_ID,
+    m2_q::SVector{4,Float64}=QUAT_ID,
 )::ForceElementJL
     z3 = zero(SVector{3,Float64})
     return ForceElementJL(
         FE_TSDA, slot1, slot2,
-        m1_origin, m2_origin, m1_R, m2_R,
+        m1_origin, m2_origin, m1_q, m2_q,
         SVector(0.0, 0.0, 1.0), SVector(1.0, 0.0, 0.0), SVector(0.0, 1.0, 0.0),
         k, c, free_length, preload,
         z3, z3, z3, z3, z3, z3,
@@ -53,8 +53,8 @@ function make_rsda(
     slot2::Int,
     m1_origin::SVector{3,Float64},
     m2_origin::SVector{3,Float64},
-    m1_R::SMatrix{3,3,Float64,9},
-    m2_R::SMatrix{3,3,Float64,9};
+    m1_q::SVector{4,Float64},
+    m2_q::SVector{4,Float64};
     axis_local::SVector{3,Float64}=SVector(0.0, 0.0, 1.0),
     k::Float64,
     c::Float64=0.0,
@@ -65,7 +65,7 @@ function make_rsda(
     z3 = zero(SVector{3,Float64})
     return ForceElementJL(
         FE_RSDA, slot1, slot2,
-        m1_origin, m2_origin, m1_R, m2_R,
+        m1_origin, m2_origin, m1_q, m2_q,
         a, e1, e2,
         k, c, free_angle, preload,
         z3, z3, z3, z3, z3, z3,
@@ -77,8 +77,8 @@ function make_bushing(
     slot2::Int,
     m1_origin::SVector{3,Float64},
     m2_origin::SVector{3,Float64},
-    m1_R::SMatrix{3,3,Float64,9},
-    m2_R::SMatrix{3,3,Float64,9};
+    m1_q::SVector{4,Float64},
+    m2_q::SVector{4,Float64};
     kt::SVector{3,Float64},
     ct::SVector{3,Float64}=zero(SVector{3,Float64}),
     kr::SVector{3,Float64},
@@ -88,7 +88,7 @@ function make_bushing(
 )::ForceElementJL
     return ForceElementJL(
         FE_BUSHING, slot1, slot2,
-        m1_origin, m2_origin, m1_R, m2_R,
+        m1_origin, m2_origin, m1_q, m2_q,
         SVector(0.0, 0.0, 1.0), SVector(1.0, 0.0, 0.0), SVector(0.0, 1.0, 0.0),
         0.0, 0.0, 0.0, 0.0,
         kt, ct, kr, cr, preload_f, preload_t,
@@ -107,7 +107,7 @@ function _validate_force_element(
     (is_movable[el.slot1] || is_movable[el.slot2]) ||
         throw(ArgumentError("At least one side of a force element must be movable."))
     (all(isfinite, el.m1_origin) && all(isfinite, el.m2_origin) &&
-     all(isfinite, el.m1_R) && all(isfinite, el.m2_R)) ||
+     all(isfinite, el.m1_q) && all(isfinite, el.m2_q)) ||
         throw(ArgumentError("Force element markers must be finite."))
 
     if el.etype == FE_TSDA
@@ -394,14 +394,14 @@ end
 
 @inline function _rsda_wrapped_angle(
     el::ForceElementJL,
-    R1::SMatrix{3,3,Float64,9},
-    R2::SMatrix{3,3,Float64,9},
+    q1::SVector{4,Float64},
+    q2::SVector{4,Float64},
 )::Float64
-    Rm1 = R1 * el.m1_R
-    Rm2 = R2 * el.m2_R
-    Rrel = transpose(Rm1) * Rm2
-    Re1 = Rrel * el.e1_local
-    Re2 = Rrel * el.e2_local
+    qm1 = qmul(q1, el.m1_q)
+    qm2 = qmul(q2, el.m2_q)
+    qrel = qmul(qconj(qm1), qm2)
+    Re1 = qrotate(qrel, el.e1_local)
+    Re2 = qrotate(qrel, el.e2_local)
     c = dot(el.e1_local, Re1) + dot(el.e2_local, Re2)
     s = dot(el.e2_local, Re1) - dot(el.e1_local, Re2)
     return atan(s, c)
@@ -431,7 +431,7 @@ function init_rsda_unwrap!(ws::WorkspaceJL, dyn::DynamicsWorkspaceJL)
     @inbounds for e in eachindex(elements)
         el = elements[e]
         if el.etype == FE_RSDA
-            tw = _rsda_wrapped_angle(el, ws.rotation[el.slot1], ws.rotation[el.slot2])
+            tw = _rsda_wrapped_angle(el, ws.quat[el.slot1], ws.quat[el.slot2])
             state.rsda_prev_angle[e] = tw
         end
     end
@@ -443,7 +443,7 @@ function _update_rsda_unwrap!(ws::WorkspaceJL, dyn::DynamicsWorkspaceJL)
     @inbounds for e in eachindex(elements)
         el = elements[e]
         if el.etype == FE_RSDA
-            tw = _rsda_wrapped_angle(el, ws.rotation[el.slot1], ws.rotation[el.slot2])
+            tw = _rsda_wrapped_angle(el, ws.quat[el.slot1], ws.quat[el.slot2])
             _, new_turns = _rsda_unwrap_read(tw, state.rsda_turns[e], state.rsda_prev_angle[e])
             state.rsda_turns[e] = new_turns
             state.rsda_prev_angle[e] = tw
@@ -477,13 +477,12 @@ end
     return im_lin + (b1 > 0 ? _quad(cross(r12, u), iI1) : 0.0) + (b2 > 0 ? _quad(cross(r2, u), iI2) : 0.0)
 end
 
-function _diag3_world(
-    Rm1::SMatrix{3,3,Float64,9},
+@inline function _diag3_world(
+    c1::SVector{3,Float64},
+    c2::SVector{3,Float64},
+    c3::SVector{3,Float64},
     w::SVector{3,Float64},
 )::SMatrix{3,3,Float64,9}
-    c1 = SVector{3,Float64}(Rm1[1, 1], Rm1[2, 1], Rm1[3, 1])
-    c2 = SVector{3,Float64}(Rm1[1, 2], Rm1[2, 2], Rm1[3, 2])
-    c3 = SVector{3,Float64}(Rm1[1, 3], Rm1[2, 3], Rm1[3, 3])
     M = w[1] * (c1 * transpose(c1)) + w[2] * (c2 * transpose(c2)) + w[3] * (c3 * transpose(c3))
     return 0.5 * (M + transpose(M))
 end
@@ -843,10 +842,9 @@ function _prep_body_forces_and_save_prev!(ws::WorkspaceJL, dyn::DynamicsWorkspac
     torques = params.torques
 
     @inbounds for s in all_slots
-        R = ws.rotation[s]
-        Rt = transpose(R)
-        Iw = R * I_body[s] * Rt
-        inv_Iw[s] = R * inv_I_body[s] * Rt
+        q = ws.quat[s]
+        Iw = _rot_tensor(q, I_body[s])
+        inv_Iw[s] = _rot_tensor(q, inv_I_body[s])
         vs = state.v[s]
         ws_v = state.omega[s]
         v_prev[s] = vs
@@ -858,7 +856,7 @@ function _prep_body_forces_and_save_prev!(ws::WorkspaceJL, dyn::DynamicsWorkspac
         @inbounds for ef in forces
             s = ef.slot
             if inv_mass[s] > 0.0
-                rw = ws.rotation[s] * ef.local_point
+                rw = qrotate(ws.quat[s], ef.local_point)
                 f_ext[s] = f_ext[s] + ef.force
                 tau_ext[s] = tau_ext[s] + cross(rw, ef.force)
             end
@@ -915,8 +913,7 @@ function _assemble_implicit_elements!(
     # Diagonal mass blocks
     @inbounds for b in eachindex(all_slots)
         s = all_slots[b]
-        R = ws.rotation[s]
-        Iw = R * I_body[s] * transpose(R)
+        Iw = _rot_tensor(ws.quat[s], I_body[s])
         ms = mass[s]
         r0 = 6 * (b - 1)
         if is_sparse
@@ -948,14 +945,14 @@ function _assemble_implicit_elements!(
         el = elements[e]
         s1 = el.slot1; s2 = el.slot2
         b1 = el_b1[e]; b2 = el_b2[e]
-        p1 = ws.origin[s1]; R1 = ws.rotation[s1]
-        p2 = ws.origin[s2]; R2 = ws.rotation[s2]
+        p1 = ws.origin[s1]; q1 = ws.quat[s1]
+        p2 = ws.origin[s2]; q2 = ws.quat[s2]
         v1 = state.v[s1];   w1 = state.omega[s1]
         v2 = state.v[s2];   w2 = state.omega[s2]
 
         if el.etype == FE_TSDA
-            r1 = R1 * el.m1_origin
-            r2 = R2 * el.m2_origin
+            r1 = qrotate(q1, el.m1_origin)
+            r2 = qrotate(q2, el.m2_origin)
             diff = (p2 + r2) - (p1 + r1)
             L = norm(diff)
             L < 1e-9 && continue
@@ -988,7 +985,7 @@ function _assemble_implicit_elements!(
                 end
             end
         elseif el.etype == FE_RSDA
-            tw = _rsda_wrapped_angle(el, R1, R2)
+            tw = _rsda_wrapped_angle(el, q1, q2)
             if isnan(state.rsda_prev_angle[e])
                 state.rsda_prev_angle[e] = tw
             end
@@ -996,7 +993,8 @@ function _assemble_implicit_elements!(
             state.rsda_turns[e] = new_turns
             state.rsda_prev_angle[e] = tw
 
-            a_w = (R1 * el.m1_R) * el.axis_local
+            qm1 = qmul(q1, el.m1_q)
+            a_w = qrotate(qm1, el.axis_local)
             tdot = dot(a_w, w2 - w1)
             inv_Ieff = (b1 > 0 ? _quad(a_w, inv_Iw[s1]) : 0.0) + (b2 > 0 ? _quad(a_w, inv_Iw[s2]) : 0.0)
             bh2, kv_h = _mode_coeffs(theta, el.k, inv_Ieff, h)
@@ -1018,25 +1016,25 @@ function _assemble_implicit_elements!(
                 end
             end
         else # FE_BUSHING
-            r1 = R1 * el.m1_origin
-            r2 = R2 * el.m2_origin
+            r1 = qrotate(q1, el.m1_origin)
+            r2 = qrotate(q2, el.m2_origin)
             x1 = p1 + r1
             x2 = p2 + r2
             r12 = x2 - p1
-            Rm1 = R1 * el.m1_R
-            Rm2 = R2 * el.m2_R
-            Rm1t = transpose(Rm1)
+            qm1 = qmul(q1, el.m1_q)
+            qm2 = qmul(q2, el.m2_q)
+            qm1c = qconj(qm1)
 
-            d = Rm1t * (x2 - x1)
-            phi = log_so3(Rm1t * Rm2)
+            d = qrotate(qm1c, x2 - x1)
+            phi = qto_rotvec(qmul(qm1c, qm2))
             v_rel_w = (v2 + cross(w2, r2)) - (v1 + cross(w1, r12))
-            ddot = Rm1t * v_rel_w
-            wrel = Rm1t * (w2 - w1)
+            ddot = qrotate(qm1c, v_rel_w)
+            wrel = qrotate(qm1c, w2 - w1)
 
             # Per-axis mode coefficients (axes of marker1's frame).
-            u1 = SVector{3,Float64}(Rm1[1, 1], Rm1[2, 1], Rm1[3, 1])
-            u2 = SVector{3,Float64}(Rm1[1, 2], Rm1[2, 2], Rm1[3, 2])
-            u3 = SVector{3,Float64}(Rm1[1, 3], Rm1[2, 3], Rm1[3, 3])
+            u1 = qrotate(qm1, SVector{3,Float64}(1.0, 0.0, 0.0))
+            u2 = qrotate(qm1, SVector{3,Float64}(0.0, 1.0, 0.0))
+            u3 = qrotate(qm1, SVector{3,Float64}(0.0, 0.0, 1.0))
             im_lin = (b1 > 0 ? inv_mass[s1] : 0.0) + (b2 > 0 ? inv_mass[s2] : 0.0)
             iIt = (b1 > 0 ? inv_Iw[s1] : zero(SMatrix{3,3,Float64,9})) + (b2 > 0 ? inv_Iw[s2] : zero(SMatrix{3,3,Float64,9}))
             iI1 = inv_Iw[s1]; iI2 = inv_Iw[s2]
@@ -1050,8 +1048,8 @@ function _assemble_implicit_elements!(
             br = SVector{3,Float64}(cr1[1], cr2[1], cr3[1]); kvr = SVector{3,Float64}(cr1[2], cr2[2], cr3[2])
             Floc = el.kt .* (d + kvt .* ddot) + el.ct .* ddot + el.preload_f
             Tloc = el.kr .* (phi + kvr .* wrel) + el.cr .* wrel + el.preload_t
-            Fw = Rm1 * Floc
-            Tw = Rm1 * Tloc
+            Fw = qrotate(qm1, Floc)
+            Tw = qrotate(qm1, Tloc)
             if b1 > 0
                 f_ext[s1] = f_ext[s1] + Fw
                 tau_ext[s1] = tau_ext[s1] + cross(r12, Fw) + Tw
@@ -1060,8 +1058,8 @@ function _assemble_implicit_elements!(
                 f_ext[s2] = f_ext[s2] - Fw
                 tau_ext[s2] = tau_ext[s2] + cross(r2, -Fw) - Tw
             end
-            Wtw = _diag3_world(Rm1, h * el.ct + bt .* el.kt)
-            Wrw = _diag3_world(Rm1, h * el.cr + br .* el.kr)
+            Wtw = _diag3_world(u1, u2, u3, h * el.ct + bt .* el.kt)
+            Wrw = _diag3_world(u1, u2, u3, h * el.cr + br .* el.kr)
             S1 = skew(r12)
             S2 = skew(r2)
             if is_sparse
@@ -1213,15 +1211,15 @@ function _accumulate_element_dissipation!(
         el = elements[e]
         s1 = el.slot1
         s2 = el.slot2
-        p1 = ws.origin[s1]; R1 = ws.rotation[s1]
-        p2 = ws.origin[s2]; R2 = ws.rotation[s2]
+        p1 = ws.origin[s1]; q1 = ws.quat[s1]
+        p2 = ws.origin[s2]; q2 = ws.quat[s2]
         v1 = state.v[s1];   w1 = state.omega[s1]
         v2 = state.v[s2];   w2 = state.omega[s2]
 
         if el.etype == FE_TSDA
             if el.c > 0.0
-                r1 = R1 * el.m1_origin
-                r2 = R2 * el.m2_origin
+                r1 = qrotate(q1, el.m1_origin)
+                r2 = qrotate(q2, el.m2_origin)
                 diff = (p2 + r2) - (p1 + r1)
                 L = norm(diff)
                 if L >= 1e-9
@@ -1233,19 +1231,18 @@ function _accumulate_element_dissipation!(
             end
         elseif el.etype == FE_RSDA
             if el.c > 0.0
-                a_w = (R1 * el.m1_R) * el.axis_local
+                a_w = qrotate(qmul(q1, el.m1_q), el.axis_local)
                 tdot = dot(a_w, w2 - w1)
                 power += el.c * tdot * tdot
             end
         else # FE_BUSHING
-            r2 = R2 * el.m2_origin
+            r2 = qrotate(q2, el.m2_origin)
             x2 = p2 + r2
             r12 = x2 - p1
-            Rm1 = R1 * el.m1_R
-            Rm1t = transpose(Rm1)
+            qm1c = qconj(qmul(q1, el.m1_q))
             v_rel_w = (v2 + cross(w2, r2)) - (v1 + cross(w1, r12))
-            ddot = Rm1t * v_rel_w
-            wrel = Rm1t * (w2 - w1)
+            ddot = qrotate(qm1c, v_rel_w)
+            wrel = qrotate(qm1c, w2 - w1)
             power += dot(ddot, el.ct .* ddot) + dot(wrel, el.cr .* wrel)
         end
     end
@@ -1275,14 +1272,14 @@ function _evaluate_element_outputs!(
         el = elements[e]
         s1 = el.slot1
         s2 = el.slot2
-        p1 = ws.origin[s1]; R1 = ws.rotation[s1]
-        p2 = ws.origin[s2]; R2 = ws.rotation[s2]
+        p1 = ws.origin[s1]; q1 = ws.quat[s1]
+        p2 = ws.origin[s2]; q2 = ws.quat[s2]
         v1 = state.v[s1];   w1 = state.omega[s1]
         v2 = state.v[s2];   w2 = state.omega[s2]
 
         if el.etype == FE_TSDA
-            r1 = R1 * el.m1_origin
-            r2 = R2 * el.m2_origin
+            r1 = qrotate(q1, el.m1_origin)
+            r2 = qrotate(q2, el.m2_origin)
             diff = (p2 + r2) - (p1 + r1)
             L = norm(diff)
             dl = L - el.free_val
@@ -1297,29 +1294,29 @@ function _evaluate_element_outputs!(
             outs[e] = ForceElementOutputJL(FE_TSDA, dl, z3, z3, fmag, 0.0, pe)
             total_pe += pe
         elseif el.etype == FE_RSDA
-            tw = _rsda_wrapped_angle(el, R1, R2)
+            tw = _rsda_wrapped_angle(el, q1, q2)
             theta_unwrapped, _ = _rsda_unwrap_read(tw, state.rsda_turns[e], state.rsda_prev_angle[e])
             dth = theta_unwrapped - el.free_val
             pe = 0.5 * el.k * dth * dth
-            a_w = (R1 * el.m1_R) * el.axis_local
+            a_w = qrotate(qmul(q1, el.m1_q), el.axis_local)
             tdot = dot(a_w, w2 - w1)
             tmag = abs(el.k * dth + el.c * tdot + el.preload)
             outs[e] = ForceElementOutputJL(FE_RSDA, dth, z3, z3, 0.0, tmag, pe)
             total_pe += pe
         else # FE_BUSHING
-            r1 = R1 * el.m1_origin
-            r2 = R2 * el.m2_origin
+            r1 = qrotate(q1, el.m1_origin)
+            r2 = qrotate(q2, el.m2_origin)
             x1 = p1 + r1
             x2 = p2 + r2
             r12 = x2 - p1
-            Rm1 = R1 * el.m1_R
-            Rm2 = R2 * el.m2_R
-            Rm1t = transpose(Rm1)
-            d = Rm1t * (x2 - x1)
-            phi = log_so3(Rm1t * Rm2)
+            qm1 = qmul(q1, el.m1_q)
+            qm2 = qmul(q2, el.m2_q)
+            qm1c = qconj(qm1)
+            d = qrotate(qm1c, x2 - x1)
+            phi = qto_rotvec(qmul(qm1c, qm2))
             v_rel_w = (v2 + cross(w2, r2)) - (v1 + cross(w1, r12))
-            ddot = Rm1t * v_rel_w
-            wrel = Rm1t * (w2 - w1)
+            ddot = qrotate(qm1c, v_rel_w)
+            wrel = qrotate(qm1c, w2 - w1)
             Floc = el.kt .* d + el.ct .* ddot + el.preload_f
             Tloc = el.kr .* phi + el.cr .* wrel + el.preload_t
             pe = 0.5 * dot(d, el.kt .* d) + 0.5 * dot(phi, el.kr .* phi)

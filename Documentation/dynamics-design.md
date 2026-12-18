@@ -7,14 +7,17 @@ extend to contact later without a rewrite. Decided 2026-12-15.
 ## Coordinates and data
 - **Maximal (Cartesian) coordinates, as in kinematics.** Each movable body has:
   - position x (its centre of mass)
-  - rotation R ∈ SO(3)
+  - unit quaternion orientation q = (w, x, y, z) ∈ ℝ⁴, |q| = 1
   - linear velocity v
-  - world-frame angular velocity ω
+  - world-frame (spatial) angular velocity ω
 
-  This matches the kinematic increment convention (`p ← p + δp`,
-  `R ← exp([δω]ₓ)R`), so **the constraint Jacobian G is exactly the
-  kinematic J**. The same per-joint ForwardDiff blocks and the same sparsity
-  pattern are reused.
+  Velocity variables remain 6-DOF `u = [v; ω]` per body (keeping the 6×6
+  block-diagonal mass matrix). Quaternion rates satisfy
+  `q̇ = ½ (0, ω) ⊗ q = H(q) ω`, so each 6×7 coordinate Jacobian block
+  `J = [∂r/∂p, ∂r/∂q]` maps to the 6×6 velocity Jacobian block
+  `G = [∂r/∂p, (∂r/∂q) H(q)]` (`quat_block_to_vel`). Because `qᵀ H(q) = 0`,
+  the unit-norm constraint is automatically satisfied at the velocity level and
+  is not included in the Schur complement.
 - **Mass properties:**
   - Mass m = ρ·V.
   - Body-frame inertia I_b = ρ·I_unit. `RigidBody.inertia_tensor` is per unit
@@ -52,11 +55,10 @@ For each step of size h:
    joint rows and redundant joints, so a Cholesky factorization always applies.
    The pattern of G M⁻¹ Gᵀ is fixed per topology, so the sparse path reuses a
    fixed pattern and the CHOLMOD symbolic factorization, as the LM solver does.
-3. Integrate: x ← x + h v⁺, R ← exp([h ω⁺]ₓ) R, re-orthonormalize.
-4. **Position post-stabilization:** run Gauss-Newton steps on the joint
-   residual until max|r| < tol. This reuses the existing allocation-free
-   evaluate, assemble and linear path, with a mass-weighted minimum-norm
-   correction (`Δq = −M⁻¹Gᵀ(GM⁻¹Gᵀ+εD)⁻¹ r`).
+3. Integrate: `x ← x + h v⁺`, `q ← normalize(q + h H(q) ω⁺)` (no `exp` or SVD).
+4. **Position post-stabilization (SHAKE):** run mass-weighted Gauss-Newton steps
+   on the joint residual until `max|r| < tol` (`Δu_pos = −M⁻¹Gᵀ(GM⁻¹Gᵀ+εD)⁻¹ r`),
+   updating `x ← x + Δp` and `q ← normalize(q + H(q) Δθ)`.
 5. **Velocity re-projection** at the corrected configuration (step 2 with
    u* = u⁺). This keeps G u = 0 exactly at the new q.
 
@@ -147,11 +149,13 @@ entirely and produces bit-identical results to the Phase 1 scheme above.
    $J_{e,1} = [0,\; -a_w^T]$, $J_{e,2} = [0,\; a_w^T]$.
 
 3. **Bushing (6-DOF):**
-   Expressed in marker 1's frame $R_{m1}$, with $r_{12} = x_2 - p_1$:
+   Expressed in marker 1's frame `q_m1 = q_1 ⊗ m1_q`, with `r_{12} = x_2 - p_1`
+   and `q_rel = conj(q_m1) ⊗ q_m2 = (w_rel, v_rel)` (canonicalized to `w_rel ≥ 0`):
 
-       d = R_{m1}^T (x_2 - x_1),          φ = log(R_{m1}^T R_{m2})
-       ḋ = R_{m1}^T ((v_2 + ω_2 × r_2) - (v_1 + ω_1 × r_{12}))
-       ω_rel = R_{m1}^T (ω_2 - ω_1)
+       d = rotate(conj(q_m1), x_2 - x_1),
+       φ = 2 atan2(‖v_rel‖, w_rel) (v_rel / ‖v_rel‖)
+       ḋ = rotate(conj(q_m1), (v_2 + ω_2 × r_2) - (v_1 + ω_1 × r_{12}))
+       ω_rel = rotate(conj(q_m1), ω_2 - ω_1)
 
    With diagonal 3-vector stiffness/damping $K_t, C_t, K_r, C_r$ and optional
    preloads $F_0, T_0$:

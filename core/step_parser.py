@@ -73,9 +73,19 @@ class StepParser:
                 "FT": 0.3048,
             }
             
-            # Determine the unit scale factor
-            unit_scale = unit_map.get(file_unit_name, 1.0)
-            
+            # OCC converts the file's declared unit into its own working unit
+            # ("xstep.cascade.unit", default MM) during TransferRoots(), so the
+            # returned shape is always in that unit. The scale (meters per model
+            # unit) must therefore come from the cascade unit, NOT the file unit;
+            # using the file unit made inch files 25.4x and metre files 1000x too big.
+            from OCC.Core.Interface import Interface_Static
+            cascade_unit_name = "MM"
+            try:
+                cascade_unit_name = (Interface_Static.CVal("xstep.cascade.unit") or "MM").upper()
+            except Exception:
+                pass
+            unit_scale = unit_map.get(cascade_unit_name, 0.001)
+
             # Transfer the roots to get the shape
             reader.TransferRoots()
             shape = reader.OneShape()
@@ -95,7 +105,7 @@ class StepParser:
             elif abs(unit_scale - 0.0254) < 1e-9:
                 unit_name = "inches"
             
-            print(f"STEP file declares units: {file_unit_name}")
+            print(f"STEP file declares units: {file_unit_name} (converted by OCC to {cascade_unit_name})")
             print(f"Using unit scale: {unit_scale} m/unit ({unit_name})")
             print(f"Volume scale factor: {unit_scale**3} (to convert to m³)")
             

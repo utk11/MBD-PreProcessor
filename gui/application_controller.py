@@ -218,9 +218,11 @@ class ApplicationController(QObject):
                     "Assembly Not Feasible",
                     report.message or "The solver could not satisfy every joint. Body poses were left unchanged.",
                 )
+            self._notify_settled(report)
             return False
         if report.kind == "diagnose":
             self._show_diagnostics(report)
+            self._notify_settled(report)
             return True
         if self.document.state is None:
             return False

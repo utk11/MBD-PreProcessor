@@ -3,8 +3,8 @@ using Printf
 using Statistics
 using StaticArrays
 
-include(joinpath(@__DIR__, "..", "src", "SO3.jl"))
-using .SO3
+include(joinpath(@__DIR__, "..", "src", "Quat.jl"))
+using .Quat
 include(joinpath(@__DIR__, "..", "src", "Constraints.jl"))
 using .Constraints
 include(joinpath(@__DIR__, "..", "src", "LinearSolvers.jl"))
@@ -29,7 +29,6 @@ function bench_case(K::Int; dense_col_limit::Int=1500)
     nrows = model.analysis_plan.n_residual_rows
     drag_body = 3 * K  # last rocker in the chain
     drag_slot = model.slot_of[drag_body]
-    I3 = SMatrix{3,3,Float64}(I)
 
     n_asm = K <= 25 ? 11 : 7
     n_drag = K <= 25 ? 25 : 15
@@ -83,7 +82,7 @@ function bench_case(K::Int; dense_col_limit::Int=1500)
         for i in 1:2
             th = 0.06 * sin(i * 0.3)
             tgt = SVector(Float64(K) - 0.5 * sin(th), 0.5 * cos(th), 0.0)
-            solve_drag!(model, ws, drag_body, tgt, ws.rotation[drag_slot];
+            solve_drag!(model, ws, drag_body, tgt, ws.quat[drag_slot];
                         max_iters=12, tol=1e-6, pin_weight=1.0, pin_orientation=false,
                         linear_solver=solver, trace_enabled=false)
         end
@@ -100,7 +99,7 @@ function bench_case(K::Int; dense_col_limit::Int=1500)
             res = Ref{SolveResultJL}()
             t0 = time_ns()
             bytes = @allocated begin
-                res[] = solve_drag!(model, ws, drag_body, tgt, I3;
+                res[] = solve_drag!(model, ws, drag_body, tgt, QUAT_ID;
                                     max_iters=12, tol=1e-6, pin_weight=1.0, pin_orientation=false,
                                     linear_solver=solver, trace_enabled=false)
             end
@@ -119,7 +118,7 @@ end
 function main()
     println("Julia version: ", VERSION)
     println("BLAS threads:  ", BLAS.get_num_threads())
-    println("Model family:  coupled planar 4-bar chain (3K bodies, 5K-1 revolute joints, 18K cols)")
+    println("Model family:  coupled planar 4-bar chain (3K bodies, 5K-1 revolute joints, 21K cols)")
     for K in (5, 25, 100, 250)
         bench_case(K; dense_col_limit=1500)
     end

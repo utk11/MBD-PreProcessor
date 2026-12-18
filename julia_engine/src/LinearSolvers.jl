@@ -30,9 +30,43 @@ end
     return true
 end
 
+@inline function _marquardt_diag_floor(H::AbstractMatrix{Float64}, i::Int, ncols::Int)::Float64
+    # Dimensionally consistent per-body block floor (7 coords = 3 pos + 4 quat):
+    # isotropic within each body's 3-position block so rank-1 rows (DISTANCE, PLANAR)
+    # step purely along their gradient without blowing up near-zero components, while
+    # leaving well-conditioned 3-row position blocks (REVOLUTE/FIXED/SPHERICAL) unchanged.
+    if ncols % 7 == 0
+        rem = (i - 1) % 7
+        base = i - rem
+        if rem < 3
+            m = max(H[base, base], H[base + 1, base + 1], H[base + 2, base + 2])
+            return max(DIAG_FLOOR, m)
+        else
+            m = max(H[base + 3, base + 3], H[base + 4, base + 4], H[base + 5, base + 5], H[base + 6, base + 6])
+            return max(DIAG_FLOOR, 1e-3 * m)
+        end
+    end
+    return DIAG_FLOOR
+end
+
+@inline function _marquardt_diag_floor_vec(H_diag::AbstractVector{Float64}, i::Int, ncols::Int)::Float64
+    if ncols % 7 == 0
+        rem = (i - 1) % 7
+        base = i - rem
+        if rem < 3
+            m = max(H_diag[base], H_diag[base + 1], H_diag[base + 2])
+            return max(DIAG_FLOOR, m)
+        else
+            m = max(H_diag[base + 3], H_diag[base + 4], H_diag[base + 5], H_diag[base + 6])
+            return max(DIAG_FLOOR, 1e-3 * m)
+        end
+    end
+    return DIAG_FLOOR
+end
+
 """
 Solve the Marquardt-damped normal equations:
-    (J' * J + lam * diag(max(diag(J'*J), 1e-6))) * delta = -J' * r
+    (J' * J + lam * diag(max(diag(J'*J), floor))) * delta = -J' * r
 in place using preallocated dense scratch buffers (H, g, sys, delta, ipiv).
 """
 function solve_dense_damped!(
@@ -57,10 +91,9 @@ function solve_dense_damped!(
         g[i] = -g[i]
     end
 
-    # Copy H -> sys and add Marquardt diagonal damping
     copyto!(sys, H)
     @inbounds for i in 1:ncols
-        d = max(H[i, i], DIAG_FLOOR)
+        d = max(H[i, i], _marquardt_diag_floor(H, i, ncols))
         sys[i, i] = H[i, i] + lam * d
     end
 
@@ -81,7 +114,7 @@ function solve_dense_damped!(
     if !solved
         copyto!(sys, H)
         @inbounds for i in 1:ncols
-            sys[i, i] = H[i, i] + lam * max(H[i, i], DIAG_FLOOR)
+            sys[i, i] = H[i, i] + lam * max(H[i, i], _marquardt_diag_floor(H, i, ncols))
         end
         copyto!(delta, g)
         fact_name = "lu"
@@ -104,7 +137,7 @@ function solve_dense_damped!(
     if !solved
         copyto!(sys, H)
         @inbounds for i in 1:ncols
-            sys[i, i] = H[i, i] + lam * max(H[i, i], DIAG_FLOOR)
+            sys[i, i] = H[i, i] + lam * max(H[i, i], _marquardt_diag_floor(H, i, ncols))
         end
         fact_name = "svd"
         try
@@ -660,7 +693,10 @@ function update_normal_equations!(
         hjj = col_acc[j]
         col_acc[j] = 0.0
         H_diag[j] = hjj
-        A_nz[d_pos] = hjj + lam * max(hjj, DIAG_FLOOR)
+    end
+    @inbounds for j in 1:n
+        hjj = H_diag[j]
+        A_nz[diag_idx[j]] = hjj + lam * max(hjj, _marquardt_diag_floor_vec(H_diag, j, n))
     end
 
     _sync_cholmod_values!(cache.chol_sparse, A_nz, cache.perm_from_Au)

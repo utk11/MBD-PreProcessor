@@ -33,6 +33,8 @@ TYPE_REVOLUTE = 1
 TYPE_PRISMATIC = 2
 TYPE_CYLINDRICAL = 3
 TYPE_SPHERICAL = 4
+TYPE_PLANAR = 5
+TYPE_DISTANCE = 6
 
 _TYPE_CODE = {
     JointType.FIXED: TYPE_FIXED,
@@ -40,14 +42,42 @@ _TYPE_CODE = {
     JointType.PRISMATIC: TYPE_PRISMATIC,
     JointType.CYLINDRICAL: TYPE_CYLINDRICAL,
     JointType.SPHERICAL: TYPE_SPHERICAL,
+    JointType.PLANAR: TYPE_PLANAR,
+    JointType.DISTANCE: TYPE_DISTANCE,
 }
 _ROW_COUNT = {
     TYPE_FIXED: 6,
-    TYPE_REVOLUTE: 6,
-    TYPE_PRISMATIC: 6,
-    TYPE_CYLINDRICAL: 6,
+    TYPE_REVOLUTE: 5,
+    TYPE_PRISMATIC: 5,
+    TYPE_CYLINDRICAL: 4,
     TYPE_SPHERICAL: 3,
+    TYPE_PLANAR: 3,
+    TYPE_DISTANCE: 1,
 }
+
+
+def _align_antiparallel_marker2(
+    code: int,
+    m1_R: np.ndarray,
+    m2_R: np.ndarray,
+    axis: np.ndarray,
+    R1_body: np.ndarray,
+    R2_body: np.ndarray,
+) -> np.ndarray:
+    """For REVOLUTE/CYLINDRICAL joints with antiparallel world axes, rotate marker2
+    180 deg about its X axis (or Y if axis is along X) in the packed solver array
+    without mutating the saved Joint/markers."""
+    if code not in (TYPE_REVOLUTE, TYPE_CYLINDRICAL):
+        return m2_R
+    z1 = R1_body @ (m1_R @ axis)
+    z2 = R2_body @ (m2_R @ axis)
+    if float(np.dot(z1, z2)) < 0.0:
+        if abs(float(axis[0])) < 0.9:
+            flip = np.diag([1.0, -1.0, -1.0])
+        else:
+            flip = np.diag([-1.0, 1.0, -1.0])
+        return m2_R @ flip
+    return m2_R
 
 
 @dataclass(frozen=True)
@@ -98,6 +128,7 @@ class PreparedModel:
     marker2_origin: np.ndarray
     marker2_R: np.ndarray
     axis_local: np.ndarray
+    joint_param: np.ndarray
     components: Tuple[ComponentPlan, ...]
     analysis_plan: ComponentPlan
     n_unlocked: int
@@ -144,6 +175,8 @@ def _constant_bytes(joints: Sequence[Joint]) -> bytes:
         chunks.append(np.asarray(joint.marker1.rotation_matrix, dtype=np.float64).tobytes())
         chunks.append(np.asarray(joint.marker2.origin, dtype=np.float64).tobytes())
         chunks.append(np.asarray(joint.marker2.rotation_matrix, dtype=np.float64).tobytes())
+        param_val = float(joint.length) if (joint.joint_type == JointType.DISTANCE and joint.length is not None) else 0.0
+        chunks.append(np.asarray([param_val], dtype=np.float64).tobytes())
     return b"".join(chunks)
 
 
@@ -187,6 +220,13 @@ def _validate_joint(joint: Joint) -> int:
     except KeyError as exc:
         raise ValueError(f"Unsupported joint type on '{joint.name}': {joint.joint_type}") from exc
     M.axis_vector(joint.axis)
+    if code == TYPE_DISTANCE:
+        length = getattr(joint, "length", None)
+        if length is None or not np.isfinite(length) or float(length) <= 1e-9:
+            raise ValueError(
+                f"DISTANCE joint '{joint.name}' requires length > 1e-9 m (got {length}). "
+                "Use SPHERICAL for coincident points."
+            )
     return code
 
 
@@ -210,7 +250,7 @@ def _make_plan(
     slots = np.ascontiguousarray(
         np.asarray([slot_of[b] for b in movable], dtype=np.int32)
     ) if movable else np.zeros(0, np.int32)
-    column_of = {bid: 6 * i for i, bid in enumerate(movable)}
+    column_of = {bid: 7 * i for i, bid in enumerate(movable)}
     scatter = np.full((indices.shape[0], 2), -1, dtype=np.int32)
     names = []
     for local, j_index in enumerate(indices.tolist()):
@@ -231,7 +271,7 @@ def _make_plan(
         movable_body_ids=movable,
         movable_slots=slots,
         scatter_col=np.ascontiguousarray(scatter),
-        ncols=6 * len(movable),
+        ncols=7 * len(movable),
     )
 
 
@@ -389,6 +429,8 @@ def prepare(
     formulation_version: str = FORMULATION_COMPAT,
     grouping: str = GROUPING_COMPATIBILITY,
     revision: int = 1,
+    body_rotations: Optional[Dict[int, np.ndarray]] = None,
+    ground_rotation: Optional[np.ndarray] = None,
 ) -> PreparedModel:
     """Pack ``bodies`` and ``joints`` into arrays. Raises ``ValueError`` on bad input."""
     if formulation_version != FORMULATION_COMPAT:
@@ -425,6 +467,20 @@ def prepare(
     marker2_origin = np.zeros((n_joints, 3), dtype=np.float64)
     marker2_R = np.zeros((n_joints, 3, 3), dtype=np.float64)
     axis_local = np.zeros((n_joints, 3), dtype=np.float64)
+    joint_param = np.zeros(n_joints, dtype=np.float64)
+
+    eye3 = np.eye(3, dtype=np.float64)
+    rot_map: Dict[int, np.ndarray] = {
+        int(ground_id): np.asarray(ground_rotation, dtype=np.float64) if ground_rotation is not None else eye3
+    }
+    for b in bodies:
+        bid = int(b.id)
+        if body_rotations is not None and bid in body_rotations:
+            rot_map[bid] = np.asarray(body_rotations[bid], dtype=np.float64)
+        elif getattr(b, "local_frame", None) is not None and b.local_frame.rotation_matrix is not None:
+            rot_map[bid] = np.asarray(b.local_frame.rotation_matrix, dtype=np.float64)
+        else:
+            rot_map[bid] = eye3
 
     known = set(slot_of)
     for i, joint in enumerate(joints):
@@ -441,11 +497,18 @@ def prepare(
         body1_id[i] = b1
         body2_id[i] = b2
         n_rows[i] = _ROW_COUNT[code]
+        m1_R = np.asarray(joint.marker1.rotation_matrix, dtype=np.float64)
+        m2_R = np.asarray(joint.marker2.rotation_matrix, dtype=np.float64)
+        ax = M.axis_vector(joint.axis)
+        m2_R = _align_antiparallel_marker2(
+            code, m1_R, m2_R, ax, rot_map.get(b1, eye3), rot_map.get(b2, eye3)
+        )
         marker1_origin[i] = np.asarray(joint.marker1.origin, dtype=np.float64)
-        marker1_R[i] = np.asarray(joint.marker1.rotation_matrix, dtype=np.float64)
+        marker1_R[i] = m1_R
         marker2_origin[i] = np.asarray(joint.marker2.origin, dtype=np.float64)
-        marker2_R[i] = np.asarray(joint.marker2.rotation_matrix, dtype=np.float64)
-        axis_local[i] = M.axis_vector(joint.axis)
+        marker2_R[i] = m2_R
+        axis_local[i] = ax
+        joint_param[i] = float(joint.length) if code == TYPE_DISTANCE else 0.0
 
     row_offset = np.zeros(n_joints, dtype=np.int32)
     if n_joints > 1:
@@ -457,6 +520,7 @@ def prepare(
         ("marker2_origin", marker2_origin),
         ("marker2_R", marker2_R),
         ("axis_local", axis_local),
+        ("joint_param", joint_param),
     ):
         if array.size and not np.isfinite(array).all():
             raise ValueError(f"Nonfinite values in {label}.")
@@ -514,13 +578,19 @@ def prepare(
         marker2_origin=_as_f64_c(marker2_origin),
         marker2_R=_as_f64_c(marker2_R),
         axis_local=_as_f64_c(axis_local),
+        joint_param=_as_f64_c(joint_param),
         components=tuple(components),
         analysis_plan=analysis_plan,
         n_unlocked=n_unlocked,
     )
 
 
-def refresh_constants(model: PreparedModel, joints: Sequence[Joint]) -> PreparedModel:
+def refresh_constants(
+    model: PreparedModel,
+    joints: Sequence[Joint],
+    body_rotations: Optional[Dict[int, np.ndarray]] = None,
+    ground_rotation: Optional[np.ndarray] = None,
+) -> PreparedModel:
     """Replace marker and axis arrays when topology is unchanged."""
     if len(joints) != model.n_joints:
         raise ValueError("Constant refresh requires the same joint count.")
@@ -532,17 +602,35 @@ def refresh_constants(model: PreparedModel, joints: Sequence[Joint]) -> Prepared
             raise ValueError(f"Joint '{joint.name}' changed endpoints; rebuild the model.")
         if joint.name != model.joint_names[i]:
             raise ValueError(f"Joint name changed at index {i}; rebuild the model.")
+    eye3 = np.eye(3, dtype=np.float64)
+    rot_map: Dict[int, np.ndarray] = {
+        int(model.ground_id): np.asarray(ground_rotation, dtype=np.float64) if ground_rotation is not None else eye3
+    }
+    if body_rotations is not None:
+        for bid, R in body_rotations.items():
+            rot_map[int(bid)] = np.asarray(R, dtype=np.float64)
     marker1_origin = np.array(model.marker1_origin, copy=True)
     marker1_R = np.array(model.marker1_R, copy=True)
     marker2_origin = np.array(model.marker2_origin, copy=True)
     marker2_R = np.array(model.marker2_R, copy=True)
     axis_local = np.array(model.axis_local, copy=True)
+    joint_param = np.array(model.joint_param, copy=True)
     for i, joint in enumerate(joints):
+        code = int(model.joint_type[i])
+        b1 = int(model.body1_id[i])
+        b2 = int(model.body2_id[i])
+        m1_R = np.asarray(joint.marker1.rotation_matrix, dtype=np.float64)
+        m2_R = np.asarray(joint.marker2.rotation_matrix, dtype=np.float64)
+        ax = M.axis_vector(joint.axis)
+        m2_R = _align_antiparallel_marker2(
+            code, m1_R, m2_R, ax, rot_map.get(b1, eye3), rot_map.get(b2, eye3)
+        )
         marker1_origin[i] = np.asarray(joint.marker1.origin, dtype=np.float64)
-        marker1_R[i] = np.asarray(joint.marker1.rotation_matrix, dtype=np.float64)
+        marker1_R[i] = m1_R
         marker2_origin[i] = np.asarray(joint.marker2.origin, dtype=np.float64)
-        marker2_R[i] = np.asarray(joint.marker2.rotation_matrix, dtype=np.float64)
-        axis_local[i] = M.axis_vector(joint.axis)
+        marker2_R[i] = m2_R
+        axis_local[i] = ax
+        joint_param[i] = float(joint.length) if code == TYPE_DISTANCE else 0.0
     const_sig = constant_signature(
         model.body_ids,
         joints,
@@ -560,6 +648,7 @@ def refresh_constants(model: PreparedModel, joints: Sequence[Joint]) -> Prepared
         marker2_origin=_as_f64_c(marker2_origin),
         marker2_R=_as_f64_c(marker2_R),
         axis_local=_as_f64_c(axis_local),
+        joint_param=_as_f64_c(joint_param),
     )
 
 

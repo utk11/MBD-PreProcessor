@@ -19,6 +19,8 @@ class JointType(Enum):
     PRISMATIC = auto()
     CYLINDRICAL = auto()
     SPHERICAL = auto()
+    PLANAR = auto()
+    DISTANCE = auto()
 
 
 class MotorType(Enum):
@@ -104,7 +106,9 @@ class Joint:
     def __init__(self, name: str, joint_type: JointType, 
                  body1_id: int, body2_id: int, 
                  frame: 'Frame' = None,
-                 axis: str = "+Z"):
+                 axis: str = "+Z",
+                 created_by: str = "user",
+                 length: Optional[float] = None):
         """
         Initialize a joint between two bodies
         
@@ -127,6 +131,9 @@ class Joint:
         self.body2_id = body2_id
         self.frame = frame if frame is not None else Frame(name=f"{name}_Frame")
         self.axis = axis
+        self.created_by: str = str(created_by or "user")
+        self.length: Optional[float] = None if length is None else float(length)
+        self.adjustments: List[Dict[str, Any]] = []
 
         # Body-local joint markers (kinematic solver formulation).
         # Populated by capture at joint-creation time via
@@ -210,7 +217,8 @@ class Assembly:
 class Frame:
     """Represents a coordinate frame with origin and orientation"""
     
-    def __init__(self, origin: np.ndarray = None, rotation_matrix: np.ndarray = None, name: str = "Frame"):
+    def __init__(self, origin: np.ndarray = None, rotation_matrix: np.ndarray = None, name: str = "Frame",
+                 created_by: str = "user"):
         """
         Initialize a coordinate frame
         
@@ -218,8 +226,10 @@ class Frame:
             origin: 3D position [x, y, z] in meters (default: [0, 0, 0])
             rotation_matrix: 3×3 rotation matrix (default: identity matrix)
             name: Optional name for the frame
+            created_by: Provenance tag ("user", "agent", or "agent-proposed")
         """
         self.name = name
+        self.created_by: str = str(created_by or "user")
         
         # Set origin (default to world origin)
         if origin is None:

@@ -14,8 +14,10 @@ from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer
 
 from core.data_structures import Frame, JointType
+from core.feature_descriptors import describe_face
 from core.geometry_utils import GeometryUtils
 from core.joint_factory import make_joint
+from core.joint_suggester import suggest_joints as run_joint_suggester
 from core.project_store import read_project, resolve_step_file, save_project
 from core.transforms import body_world_pose
 from gui.dynamics_player import DynamicsPlayer
@@ -221,21 +223,29 @@ class ApplicationControlBridge(QObject):
             raise ValueError("Arguments must be an object.")
         if command == "get_state":
             queue = w.controller.scheduler.queue
+            event_log = getattr(w, "event_log", None)
             return json_safe({
                 "generation": w.document.generation, "unit_scale": w.document.unit_scale,
                 "source_cad_path": w.document.source_cad_path,
                 "loading": bool(w._load_workers), "solver_active": None if queue.active is None else queue.active.kind,
                 "solver_pending": None if queue.pending is None else queue.pending.kind,
+                "latest_event_seq": 0 if event_log is None else event_log.latest_seq,
                 "bodies": [{
                     "id": b.id, "name": b.name, "visible": b.visible,
                     "origin_meters": body_world_pose(b)[0], "rotation_matrix": body_world_pose(b)[1],
                 } for b in w.document.bodies],
-                "joints": [{"name": j.name, "type": j.joint_type.name,
+                "joints": [{
+                    "name": j.name, "type": j.joint_type.name,
                     "body1_id": j.body1_id, "body2_id": j.body2_id, "axis": j.axis,
-                    "motorized": j.is_motorized} for j in w.document.joints.values()],
+                    "motorized": j.is_motorized,
+                    "created_by": str(getattr(j, "created_by", "user") or "user"),
+                    **({"length": float(j.length)} if getattr(j, "length", None) is not None else {}),
+                } for j in w.document.joints.values()],
                 "frames": [{"name": name, "parent_body_id": w.document.frame_to_body.get(name),
                     "coordinates": w.document.frame_coordinates.get(name, "world"),
-                    "origin": f.origin, "rotation_matrix": f.rotation_matrix} for name, f in w.document.frames.items()],
+                    "origin": f.origin, "rotation_matrix": f.rotation_matrix,
+                    "created_by": str(getattr(f, "created_by", "user") or "user")}
+                    for name, f in w.document.frames.items()],
                 "forces": list(w.document.forces), "torques": list(w.document.torques),
                 "force_elements": [
                     self._serialize_force_element(el)
@@ -269,54 +279,37 @@ class ApplicationControlBridge(QObject):
         if command == "get_body_features":
             body = self._body(arguments["body_id"])
             faces_props = getattr(w, "face_properties_map", {}).get(body.id, [])
-            from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
-            from OCC.Core.GeomAbs import (
-                GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Cone, GeomAbs_Sphere, GeomAbs_Torus,
-            )
-            features = []
-            for fp in faces_props:
-                surf = BRepAdaptor_Surface(fp.face, True)
-                stype = surf.GetType()
-                item = {
-                    "face_index": int(fp.face_index),
-                    "area_m2": float(fp.area),
-                    "center_meters": fp.center.tolist(),
-                    "normal": fp.normal.tolist(),
-                }
-                if stype == GeomAbs_Cylinder:
-                    cyl = surf.Cylinder()
-                    ax = cyl.Axis()
-                    loc = ax.Location()
-                    d = ax.Direction()
-                    item["surface_type"] = "cylinder"
-                    item["radius_meters"] = float(cyl.Radius()) * float(fp.unit_scale)
-                    item["axis_location_meters"] = [
-                        loc.X() * fp.unit_scale, loc.Y() * fp.unit_scale, loc.Z() * fp.unit_scale,
-                    ]
-                    item["axis_direction"] = [d.X(), d.Y(), d.Z()]
-                elif stype == GeomAbs_Plane:
-                    item["surface_type"] = "plane"
-                elif stype == GeomAbs_Cone:
-                    cone = surf.Cone()
-                    ax = cone.Axis()
-                    d = ax.Direction()
-                    item["surface_type"] = "cone"
-                    item["axis_direction"] = [d.X(), d.Y(), d.Z()]
-                elif stype == GeomAbs_Sphere:
-                    sph = surf.Sphere()
-                    item["surface_type"] = "sphere"
-                    item["radius_meters"] = float(sph.Radius()) * float(fp.unit_scale)
-                elif stype == GeomAbs_Torus:
-                    item["surface_type"] = "torus"
-                else:
-                    item["surface_type"] = "other"
-                features.append(item)
+            features = [describe_face(fp) for fp in faces_props]
             return json_safe({
                 "body_id": body.id,
                 "name": body.name,
                 "origin_meters": body_world_pose(body)[0],
                 "faces": features,
             })
+        if command == "get_user_selection":
+            return json_safe(w.get_user_selection_payload())
+        if command == "get_events":
+            event_log = getattr(w, "event_log", None)
+            if event_log is None:
+                return {"events": [], "latest_seq": 0}
+            since = int(arguments.get("since", 0))
+            kinds = arguments.get("kinds")
+            if kinds is not None:
+                kinds = [str(k) for k in kinds]
+            limit = int(arguments.get("limit", 200))
+            events, latest_seq = event_log.since(since, kinds=kinds, limit=limit)
+            return json_safe({"events": events, "latest_seq": latest_seq})
+        if command == "list_proposals":
+            return json_safe({"proposals": [dict(p) for p in getattr(w, "proposals", {}).values()]})
+        if command == "suggest_joints":
+            min_conf = float(arguments.get("min_confidence", 0.3))
+            body_ids = arguments.get("body_ids")
+            if body_ids is not None:
+                body_ids = [int(bid) for bid in body_ids]
+            bodies_data = w.build_suggester_bodies_data()
+            suggestions = run_joint_suggester(bodies_data, min_confidence=min_conf, body_ids=body_ids)
+            w._last_joint_suggestions = {s["id"]: s for s in suggestions}
+            return json_safe({"suggestions": suggestions, "count": len(suggestions)})
         if command == "capture_view":
             with tempfile.NamedTemporaryFile(suffix=".png", prefix="mbd-view-", delete=False) as output:
                 path = output.name
@@ -381,16 +374,28 @@ class ApplicationControlBridge(QObject):
                 raise ValueError("origin_meters must contain three finite numbers.")
             if body.state is None:
                 raise ValueError("Body has no live pose.")
+            w._last_drag_source = "agent"
             w.controller.on_drag_start(body.id)
             w.controller.submit_drag_target(body.id, position)
             if body.id not in w.document.constrained_body_ids():
-                return {"status": "completed", "origin_meters": body_world_pose(body)[0].tolist()}
+                origin_out = body_world_pose(body)[0].tolist()
+                emit = getattr(w, "_emit_event", None)
+                if callable(emit):
+                    emit(
+                        "drag_finished",
+                        {"body_id": int(body.id), "origin_meters": origin_out, "converged": True},
+                        source="agent",
+                    )
+                return {"status": "completed", "origin_meters": origin_out}
             identity = w.controller.scheduler.queue.next_request_id - 1
             w.controller.finish_drag(body.id)
             return self._operation("drag", identity)
         if command == "select_body":
             body = self._body(arguments["body_id"])
-            w.on_body_selected(body.id)
+            try:
+                w.on_body_selected(body.id, source="agent")
+            except TypeError:
+                w.on_body_selected(body.id)
             return {"selected_body_id": body.id}
         if command == "set_body_visibility":
             body = self._body(arguments["body_id"])
@@ -405,32 +410,129 @@ class ApplicationControlBridge(QObject):
         if command == "create_frame_from_face":
             body = self._body(arguments["body_id"])
             face_index = int(arguments["face_index"])
-            faces_props = getattr(w, "face_properties_map", {}).get(body.id, [])
-            if face_index < 0 or face_index >= len(faces_props):
-                raise ValueError(f"Face index {face_index} out of range for body {body.id}.")
-            face_props = faces_props[face_index]
-            frame_name = arguments.get("name")
-            if not frame_name:
-                base_name = f"Frame_B{body.id}_F{face_index}"
-                frame_name = base_name
-                suffix = 1
-                while frame_name in w.created_frames:
-                    frame_name = f"{base_name}_{suffix}"
-                    suffix += 1
-            elif frame_name in w.created_frames:
-                raise ValueError(f"Frame '{frame_name}' already exists.")
-            frame = GeometryUtils.frame_from_face(face_props, name=frame_name, unit_scale=w.unit_scale)
-            w.document.add_frame(frame, body.id, "reference_geometry")
-            trsf = w._body_ais_local_trsf(body.id)
-            w.frame_renderer.render_frame(frame, visible=True, local_trsf=trsf)
-            w.body_tree.update_frames(w.created_frames.values())
+            frame = w.create_frame_from_feature(
+                "face", body.id, face_index, name=arguments.get("name"), created_by="agent"
+            )
             return json_safe({
-                "name": frame_name,
+                "name": frame.name,
                 "body_id": body.id,
                 "coordinates": "reference_geometry",
                 "origin_meters": frame.origin,
                 "rotation_matrix": frame.rotation_matrix,
+                "created_by": frame.created_by,
             })
+        if command == "clear_user_selection":
+            try:
+                cleared = w.clear_user_selection(emit_event=False)
+            except TypeError:
+                cleared = w.clear_user_selection()
+            return {"cleared": cleared}
+        if command == "create_frame_from_selection":
+            sel = getattr(w, "user_selection", [])
+            if not sel:
+                raise ValueError("User selection is empty. Ask the user to pick a face, edge, or vertex first.")
+            idx = int(arguments.get("item", -1))
+            try:
+                chosen = sel[idx]
+            except IndexError as exc:
+                raise ValueError(f"Selection index {idx} out of range (have {len(sel)} items).") from exc
+            frame = w.create_frame_from_feature(
+                chosen["kind"],
+                int(chosen["body_id"]),
+                int(chosen["index"]),
+                name=arguments.get("name"),
+                created_by="agent",
+            )
+            return json_safe({
+                "name": frame.name,
+                "body_id": int(chosen["body_id"]),
+                "kind": chosen["kind"],
+                "index": int(chosen["index"]),
+                "coordinates": "reference_geometry",
+                "origin_meters": frame.origin,
+                "rotation_matrix": frame.rotation_matrix,
+                "created_by": frame.created_by,
+            })
+        if command == "highlight":
+            items = arguments.get("items")
+            if not isinstance(items, list):
+                raise ValueError("items must be a list of {kind, body_id, index} objects.")
+            color = str(arguments.get("color", "orange"))
+            label = arguments.get("label")
+            count = w.highlight_features(items, color=color, label=label)
+            return {"highlighted": count, "color": color, "label": label}
+        if command == "clear_highlights":
+            return {"cleared": w.clear_agent_highlights()}
+        if command == "request_pick":
+            prompt = str(arguments.get("prompt", "")).strip()
+            if not prompt:
+                raise ValueError("prompt cannot be empty.")
+            kind = str(arguments.get("kind", "face")).strip().lower()
+            count = int(arguments.get("count", 1))
+            op_info = self._operation("pick", uuid.uuid4().hex)
+            op_ref = self.operations[op_info["operation_id"]]
+            op_ref["prompt"] = prompt
+            op_ref["pick_kind"] = kind
+            op_ref["count"] = count
+            try:
+                w.start_pick_request(op_ref, prompt=prompt, kind=kind, count=count)
+            except Exception:
+                del self.operations[op_info["operation_id"]]
+                raise
+            return json_safe(dict(op_ref))
+        if command == "propose_joint":
+            length_arg = arguments.get("length")
+            proposal = w.add_proposal(
+                name=str(arguments["name"]),
+                joint_type=str(arguments["joint_type"]),
+                body1_id=int(arguments["body1_id"]),
+                body2_id=int(arguments["body2_id"]),
+                frame1=arguments["frame1"],
+                frame2=arguments["frame2"],
+                rationale=str(arguments.get("rationale", "")),
+                axis1=str(arguments.get("axis1", "+Z")),
+                axis2=str(arguments.get("axis2", "+Z")),
+                flip1=bool(arguments.get("flip1", False)),
+                flip2=bool(arguments.get("flip2", False)),
+                align=str(arguments.get("align", "auto")),
+                length=None if length_arg is None else float(length_arg),
+                offset=str(arguments.get("offset", "coincident")),
+            )
+            return json_safe(proposal)
+        if command == "withdraw_proposal":
+            return json_safe(w.withdraw_proposal(str(arguments["proposal_id"])))
+        if command == "propose_suggestions":
+            ids = arguments.get("ids")
+            if not isinstance(ids, list) or not ids:
+                raise ValueError("ids must be a non-empty list of suggestion IDs from suggest_joints.")
+            cache = getattr(w, "_last_joint_suggestions", {})
+            created = []
+            existing_names = set(w.joints.keys()) | {
+                p["name"] for p in getattr(w, "proposals", {}).values() if p.get("status") == "pending"
+            }
+            for sid in ids:
+                sugg = cache.get(str(sid))
+                if sugg is None:
+                    raise ValueError(f"Unknown suggestion id {sid!r}. Call suggest_joints first.")
+                jt_short = sugg["joint_type"][:3].capitalize()
+                base = f"Suggested_{jt_short}_B{sugg['body1_id']}_B{sugg['body2_id']}"
+                name = base
+                suffix = 1
+                while name in existing_names:
+                    name = f"{base}_{suffix}"
+                    suffix += 1
+                existing_names.add(name)
+                prop = w.add_proposal(
+                    name=name,
+                    joint_type=sugg["joint_type"],
+                    body1_id=int(sugg["body1_id"]),
+                    body2_id=int(sugg["body2_id"]),
+                    frame1=sugg["feature1"],
+                    frame2=sugg["feature2"],
+                    rationale=sugg.get("reason", ""),
+                )
+                created.append(prop)
+            return json_safe({"proposals": created})
         if command == "create_frame":
             frame_name = str(arguments["name"]).strip()
             if not frame_name:
@@ -450,71 +552,63 @@ class ApplicationControlBridge(QObject):
             coordinates = str(arguments.get("coordinates", "world"))
             if body_id == -1:
                 coordinates = "world"
-            frame = Frame(origin, rotation, frame_name)
+            frame = Frame(origin, rotation, frame_name, created_by="agent")
             w.document.add_frame(frame, body_id, coordinates)
             trsf = None if body_id == -1 else w._body_ais_local_trsf(body_id)
             w.frame_renderer.render_frame(frame, visible=True, local_trsf=trsf)
             w.body_tree.update_frames(w.created_frames.values())
+            emit = getattr(w, "_emit_event", None)
+            if callable(emit):
+                emit(
+                    "frame_created",
+                    {"name": frame_name, "bodies": [body_id], "created_by": frame.created_by},
+                    source="agent",
+                )
             return json_safe({
                 "name": frame_name,
                 "body_id": body_id,
                 "coordinates": coordinates,
                 "origin_meters": frame.origin,
                 "rotation_matrix": frame.rotation_matrix,
+                "created_by": frame.created_by,
             })
         if command == "create_joint":
-            name = str(arguments["name"]).strip()
-            if not name:
-                raise ValueError("Joint name cannot be empty.")
-            if name in w.joints:
-                raise ValueError(f"Joint '{name}' already exists.")
-            jt_str = str(arguments["joint_type"]).strip().upper()
-            try:
-                joint_type = JointType[jt_str]
-            except KeyError as exc:
-                raise ValueError(f"Unknown joint_type {jt_str!r}. Valid: {[t.name for t in JointType]}") from exc
-            body1_id = int(arguments["body1_id"])
-            body2_id = int(arguments["body2_id"])
-            frame1_name = str(arguments["frame1_name"])
-            frame2_name = str(arguments["frame2_name"])
-            opts1 = {opt.name: opt for opt in w._joint_frames_for_body(body1_id)}
-            opts2 = {opt.name: opt for opt in w._joint_frames_for_body(body2_id)}
-            if frame1_name not in opts1:
-                raise ValueError(f"Frame '{frame1_name}' not available for body {body1_id}. Available: {list(opts1)}")
-            if frame2_name not in opts2:
-                raise ValueError(f"Frame '{frame2_name}' not available for body {body2_id}. Available: {list(opts2)}")
-            bodies_by_id = {-1: w.ground_body, **{int(b.id): b for b in w.bodies}}
-            joint = make_joint(
-                name=name,
-                joint_type=joint_type,
-                body1_id=body1_id,
-                body2_id=body2_id,
-                frame1=opts1[frame1_name],
-                frame2=opts2[frame2_name],
-                body1=bodies_by_id.get(body1_id),
-                body2=bodies_by_id.get(body2_id),
-                pose1=w._body_pose_tuple(body1_id),
-                pose2=w._body_pose_tuple(body2_id),
+            length_arg = arguments.get("length")
+            joint = w.create_joint_from_spec(
+                name=str(arguments["name"]),
+                joint_type_str=str(arguments["joint_type"]),
+                body1_id=int(arguments["body1_id"]),
+                body2_id=int(arguments["body2_id"]),
+                frame1_name=str(arguments["frame1_name"]),
+                frame2_name=str(arguments["frame2_name"]),
                 axis1=str(arguments.get("axis1", "+Z")),
                 axis2=str(arguments.get("axis2", "+Z")),
                 flip1=bool(arguments.get("flip1", False)),
                 flip2=bool(arguments.get("flip2", False)),
+                align=str(arguments.get("align", "auto")),
+                length=None if length_arg is None else float(length_arg),
+                offset=str(arguments.get("offset", "coincident")),
+                created_by="agent",
             )
-            w.document.add_joint(joint)
-            w.controller.on_topology_changed()
-            w.body_tree.update_joints_list(w.joints.values())
-            w.joint_renderer.render_joint(joint, bodies=w.bodies, ground_body=w.ground_body)
-            return json_safe({
+            out = {
                 "name": joint.name,
                 "type": joint.joint_type.name,
                 "body1_id": joint.body1_id,
                 "body2_id": joint.body2_id,
-            })
+                "created_by": joint.created_by,
+                "adjustments": list(joint.adjustments),
+            }
+            if joint.length is not None:
+                out["length"] = float(joint.length)
+            return json_safe(out)
         if command == "delete_joint":
             name = str(arguments["name"])
             if name not in w.joints:
                 raise ValueError(f"Joint '{name}' does not exist.")
-            w.on_joint_deleted(name)
+            try:
+                w.on_joint_deleted(name, source="agent")
+            except TypeError:
+                w.on_joint_deleted(name)
             return {"deleted": name}
         if command == "create_spring_damper":
             fl = arguments.get("free_length")

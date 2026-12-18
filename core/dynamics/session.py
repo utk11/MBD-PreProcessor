@@ -145,8 +145,17 @@ class DynamicsSession:
     def set_linear_solver(self, name: str) -> None:
         self.linear_solver_name = _normalize_linear_solver(name)
 
-    def _ensure_prepared_and_uploaded(self) -> PreparedModel:
+    def _ensure_prepared_and_uploaded(self, poses=None) -> PreparedModel:
         if self._model is None:
+            rot_map: Dict[int, np.ndarray] = {}
+            for b in self.bodies:
+                bid = int(b.id)
+                if poses is not None and bid in poses:
+                    rot_map[bid] = np.asarray(poses[bid][1], dtype=np.float64)
+                elif self.state is not None and self.state.get_body_pose(bid) is not None:
+                    rot_map[bid] = np.asarray(self.state.get_body_pose(bid).rotation_matrix, dtype=np.float64)
+                elif getattr(b, "local_frame", None) is not None and b.local_frame.rotation_matrix is not None:
+                    rot_map[bid] = np.asarray(b.local_frame.rotation_matrix, dtype=np.float64)
             self._model = prepare(
                 self.bodies,
                 self.joints,
@@ -154,6 +163,8 @@ class DynamicsSession:
                 ground_id=self.ground_id,
                 formulation_version=self.formulation_version,
                 grouping=self.grouping,
+                body_rotations=rot_map,
+                ground_rotation=self.ground_pose[1],
             )
             self._uploaded_key = None
         key = (self._model.structural_signature, self._model.constant_signature)
@@ -359,7 +370,7 @@ class DynamicsSession:
         t: float = 0.0,
     ) -> DynamicsSnapshot:
         """Upload model (if needed) and initialize dynamics state in Julia."""
-        model = self._ensure_prepared_and_uploaded()
+        model = self._ensure_prepared_and_uploaded(poses)
         pose_map, poses_json = self._gather_poses(model, poses)
         masses_json, inertias_json = self._gather_mass_properties(model)
         active_forces = self.forces if forces is None else list(forces)

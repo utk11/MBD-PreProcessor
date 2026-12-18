@@ -76,6 +76,7 @@ def serialize_prepared_model(model: PreparedModel) -> Dict[str, Any]:
         "marker1_R": np.asarray(model.marker1_R, dtype=float).tolist(),
         "marker2_R": np.asarray(model.marker2_R, dtype=float).tolist(),
         "axis_local": np.asarray(model.axis_local, dtype=float).tolist(),
+        "joint_param": np.asarray(model.joint_param, dtype=float).tolist(),
         "components": [_serialize_plan(c) for c in model.components],
         "analysis_plan": _serialize_plan(model.analysis_plan),
     }

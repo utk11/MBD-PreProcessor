@@ -1,0 +1,468 @@
+{
+  "assembly_name": "TrickyRig",
+  "files": {
+    "mm": "benchmarks/tricky/tricky_rig.step",
+    "inch": "benchmarks/tricky/tricky_rig_inch.step"
+  },
+  "base_plate": {
+    "part_name": "Base_plate",
+    "bounds_mm": {
+      "x": [
+        0.0,
+        910.0
+      ],
+      "y": [
+        0.0,
+        360.0
+      ],
+      "z": [
+        -10.0,
+        0.0
+      ]
+    },
+    "role": "Grounded reference base plate supporting all stations."
+  },
+  "total_solid_bodies": 27,
+  "stations": [
+    {
+      "station": 1,
+      "id": "S1",
+      "name": "Long pin through thin plate",
+      "location_mm": [
+        80.0,
+        90.0,
+        0.0
+      ],
+      "parts": [
+        "S1_plate",
+        "S1_pin"
+      ],
+      "grounded_part": "S1_plate (bolted to Base_plate)",
+      "expected_joint_type": "REVOLUTE",
+      "feature_pairs": [
+        {
+          "part1": "S1_plate",
+          "feature1": "cylindrical bore (\u00d85 mm, length 5 mm, axis +Y) of S1_plate",
+          "part2": "S1_pin",
+          "feature2": "outer cylindrical surface (\u00d85 mm, length 20 mm, axis +Y) of S1_pin"
+        }
+      ],
+      "expected_adjustments": [
+        "axial_shift"
+      ],
+      "expected_dof": 1,
+      "pitfall": "Pin and hole face centroids are 7.5 mm apart along the axis; requires axial_shift."
+    },
+    {
+      "station": 2,
+      "id": "S2",
+      "name": "Half-bore clevis",
+      "location_mm": [
+        230.0,
+        90.0,
+        0.0
+      ],
+      "parts": [
+        "S2_clevis",
+        "S2_pin"
+      ],
+      "grounded_part": "S2_clevis (bolted to Base_plate)",
+      "expected_joint_type": "REVOLUTE",
+      "feature_pairs": [
+        {
+          "part1": "S2_clevis",
+          "feature1": "180-degree partial cylindrical bore (\u00d810 mm, axis +Y) of S2_clevis",
+          "part2": "S2_pin",
+          "feature2": "full outer cylindrical surface (\u00d810 mm, axis +Y) of S2_pin"
+        }
+      ],
+      "expected_adjustments": [
+        "none"
+      ],
+      "expected_dof": 1,
+      "pitfall": "Partial-cylinder face area centroid is off-axis by 2r/pi (~3.18 mm); frame origin must project onto axis."
+    },
+    {
+      "station": 3,
+      "id": "S3",
+      "name": "Spline cylinder pin",
+      "location_mm": [
+        380.0,
+        90.0,
+        0.0
+      ],
+      "parts": [
+        "S3_block",
+        "S3_pin"
+      ],
+      "grounded_part": "S3_block (bolted to Base_plate)",
+      "expected_joint_type": "REVOLUTE",
+      "feature_pairs": [
+        {
+          "part1": "S3_block",
+          "feature1": "analytical cylindrical bore (\u00d810 mm, axis +Y) of S3_block",
+          "part2": "S3_pin",
+          "feature2": "BSpline-converted cylindrical surface (\u00d810 mm, axis +Y) of S3_pin"
+        }
+      ],
+      "expected_adjustments": [
+        "none"
+      ],
+      "expected_dof": 1,
+      "pitfall": "Pin cylindrical face is stored as a BSpline (BRepBuilderAPI_NurbsConvert); tests canonical cylinder recognition."
+    },
+    {
+      "station": 4,
+      "id": "S4",
+      "name": "Slider on rail",
+      "location_mm": [
+        530.0,
+        90.0,
+        0.0
+      ],
+      "parts": [
+        "S4_rail",
+        "S4_slider"
+      ],
+      "grounded_part": "S4_rail (bolted to Base_plate)",
+      "expected_joint_type": "PRISMATIC",
+      "alternative_contact_type": "PLANAR",
+      "rail_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "feature_pairs": [
+        {
+          "part1": "S4_rail",
+          "feature1": "top planar face (Z=15 mm, normal +Z) of S4_rail",
+          "part2": "S4_slider",
+          "feature2": "inner underside planar face (Z=15 mm, normal -Z) of S4_slider"
+        },
+        {
+          "part1": "S4_rail",
+          "feature1": "left/right guide planar faces (X=\u00b115 mm local) of S4_rail",
+          "part2": "S4_slider",
+          "feature2": "inner left/right slot planar faces of S4_slider"
+        }
+      ],
+      "expected_adjustments": [
+        "flip_z"
+      ],
+      "expected_dof": 1,
+      "pitfall": "Opposing planes in contact (top + sides) defining a PRISMATIC slide along world Y (suggester only emits PLANAR for opposing planes)."
+    },
+    {
+      "station": 5,
+      "id": "S5",
+      "name": "Ball joint",
+      "location_mm": [
+        680.0,
+        90.0,
+        0.0
+      ],
+      "parts": [
+        "S5_socket",
+        "S5_ball"
+      ],
+      "grounded_part": "S5_socket (bolted to Base_plate)",
+      "expected_joint_type": "SPHERICAL",
+      "feature_pairs": [
+        {
+          "part1": "S5_socket",
+          "feature1": "internal spherical socket cavity (\u00d810 mm, open on top) of S5_socket",
+          "part2": "S5_ball",
+          "feature2": "external spherical surface (\u00d810 mm) of S5_ball"
+        }
+      ],
+      "expected_adjustments": [
+        "none"
+      ],
+      "expected_dof": 3,
+      "pitfall": "Concentric spherical cavity (trimmed by top opening) and ball-stud sphere."
+    },
+    {
+      "station": 6,
+      "id": "S6",
+      "name": "Diagonal hinge (45-deg axis)",
+      "location_mm": [
+        830.0,
+        90.0,
+        0.0
+      ],
+      "parts": [
+        "S6_block",
+        "S6_pin"
+      ],
+      "grounded_part": "S6_block (bolted to Base_plate)",
+      "expected_joint_type": "REVOLUTE",
+      "axis_direction": [
+        0.7071067811865476,
+        0.7071067811865476,
+        0.0
+      ],
+      "feature_pairs": [
+        {
+          "part1": "S6_block",
+          "feature1": "cylindrical bore (\u00d810 mm, axis (1,1,0)/sqrt(2)) of S6_block",
+          "part2": "S6_pin",
+          "feature2": "outer cylindrical surface (\u00d810 mm, axis (1,1,0)/sqrt(2)) of S6_pin"
+        }
+      ],
+      "expected_adjustments": [
+        "none"
+      ],
+      "expected_dof": 1,
+      "pitfall": "Axis along (1,1,0)/sqrt(2) hits exact 45-deg canonical sign-rule tie (|dx| == |dy|)."
+    },
+    {
+      "station": 7,
+      "id": "S7",
+      "name": "Near-X bolted blocks with locating pin",
+      "location_mm": [
+        80.0,
+        270.0,
+        0.0
+      ],
+      "parts": [
+        "S7_blockA",
+        "S7_blockB"
+      ],
+      "grounded_part": "S7_blockA (bolted to Base_plate)",
+      "expected_joint_type": "FIXED",
+      "axis_direction": [
+        0.9961946980917455,
+        0.08715574274765817,
+        0.0
+      ],
+      "feature_pairs": [
+        {
+          "part1": "S7_blockA",
+          "feature1": "mating planar face (normal 5 deg from +X) of S7_blockA",
+          "part2": "S7_blockB",
+          "feature2": "opposing mating planar face (normal 5 deg from -X) of S7_blockB"
+        },
+        {
+          "part1": "S7_blockA",
+          "feature1": "locating cylindrical hole (\u00d88 mm, axis 5 deg from +X) of S7_blockA",
+          "part2": "S7_blockB",
+          "feature2": "integral locating cylindrical pin (\u00d88 mm, axis 5 deg from +X) of S7_blockB"
+        }
+      ],
+      "expected_adjustments": [
+        "flip_z"
+      ],
+      "expected_dof": 0,
+      "pitfall": "Contact normal and pin axis are 5 deg from world X (cos(5\u00b0)=0.9962 > 0.99), crossing the world-X projection threshold in frame_from_face."
+    },
+    {
+      "station": 8,
+      "id": "S8",
+      "name": "Distance rod (eyelets only)",
+      "location_mm": [
+        230.0,
+        270.0,
+        0.0
+      ],
+      "parts": [
+        "S8_eyeletA",
+        "S8_eyeletB"
+      ],
+      "grounded_part": "S8_eyeletA (bolted to Base_plate)",
+      "expected_joint_type": "DISTANCE",
+      "expected_length_mm": 80.0,
+      "feature_pairs": [
+        {
+          "part1": "S8_eyeletA",
+          "feature1": "spherical eyelet surface (\u00d812 mm, center at X=190, Y=270, Z=20 mm) of S8_eyeletA",
+          "part2": "S8_eyeletB",
+          "feature2": "spherical eyelet surface (\u00d812 mm, center at X=270, Y=270, Z=20 mm) of S8_eyeletB"
+        }
+      ],
+      "expected_adjustments": [
+        "none"
+      ],
+      "expected_dof": 5,
+      "pitfall": "Non-touching spherical eyelets 80 mm apart with no physical rod; tests DISTANCE joint (L=80 mm) and expected suggester miss."
+    },
+    {
+      "station": 9,
+      "id": "S9",
+      "name": "Nested sub-assembly instanced twice",
+      "sub_assembly": "S9_hinge_subasm",
+      "instances": [
+        {
+          "instance_name": "S9_inst1",
+          "location_mm": [
+            365.0,
+            270.0,
+            0.0
+          ],
+          "rotation_z_deg": 0.0,
+          "hinge_axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "parts": [
+            "S9_inst1/S9_linkA",
+            "S9_inst1/S9_linkB"
+          ],
+          "grounded_part": "S9_inst1/S9_linkA (bolted to Base_plate)",
+          "expected_joint_type": "REVOLUTE",
+          "expected_dof": 1
+        },
+        {
+          "instance_name": "S9_inst2",
+          "location_mm": [
+            435.0,
+            270.0,
+            0.0
+          ],
+          "rotation_z_deg": 90.0,
+          "hinge_axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "parts": [
+            "S9_inst2/S9_linkA",
+            "S9_inst2/S9_linkB"
+          ],
+          "grounded_part": "S9_inst2/S9_linkA (bolted to Base_plate)",
+          "expected_joint_type": "REVOLUTE",
+          "expected_dof": 1
+        }
+      ],
+      "parts": [
+        "S9_linkA (x2)",
+        "S9_linkB (x2)"
+      ],
+      "grounded_part": "S9_linkA in each instance (bolted to Base_plate)",
+      "expected_joint_type": "REVOLUTE",
+      "feature_pairs": [
+        {
+          "part1": "S9_inst1/S9_linkA",
+          "feature1": "cylindrical bore (\u00d86 mm, axis +X) of S9_linkA (instance 1)",
+          "part2": "S9_inst1/S9_linkB",
+          "feature2": "integral cylindrical pin (\u00d86 mm, axis +X) of S9_linkB (instance 1)"
+        },
+        {
+          "part1": "S9_inst2/S9_linkA",
+          "feature1": "cylindrical bore (\u00d86 mm, axis +Y) of S9_linkA (instance 2, rotated 90 deg about Z)",
+          "part2": "S9_inst2/S9_linkB",
+          "feature2": "integral cylindrical pin (\u00d86 mm, axis +Y) of S9_linkB (instance 2, rotated 90 deg about Z)"
+        }
+      ],
+      "expected_adjustments": [
+        "none"
+      ],
+      "expected_dof": 2,
+      "pitfall": "Shared XCAF sub-assembly geometry instanced twice with distinct TopLoc_Location transforms (0 deg and 90 deg about Z)."
+    },
+    {
+      "station": 10,
+      "id": "S10",
+      "name": "Clearance + misassembly",
+      "sub_stations": [
+        {
+          "id": "S10a",
+          "name": "2% radial clearance",
+          "location_mm": [
+            550.0,
+            270.0,
+            0.0
+          ],
+          "parts": [
+            "S10a_block",
+            "S10a_pin"
+          ],
+          "grounded_part": "S10a_block (bolted to Base_plate)",
+          "expected_joint_type": "REVOLUTE",
+          "feature_pairs": [
+            {
+              "part1": "S10a_block",
+              "feature1": "cylindrical bore (r=2.55 mm, axis +Y) of S10a_block",
+              "part2": "S10a_pin",
+              "feature2": "outer cylindrical surface (r=2.50 mm, axis +Y) of S10a_pin"
+            }
+          ],
+          "expected_adjustments": [
+            "none"
+          ],
+          "expected_dof": 1,
+          "pitfall": "2% radial clearance (r=2.50 in r=2.55 hole)."
+        },
+        {
+          "id": "S10b",
+          "name": "0.3 mm sideways misassembly",
+          "location_mm": [
+            630.0,
+            270.0,
+            0.0
+          ],
+          "parts": [
+            "S10b_block",
+            "S10b_pin"
+          ],
+          "grounded_part": "S10b_block (bolted to Base_plate)",
+          "expected_joint_type": "REVOLUTE",
+          "feature_pairs": [
+            {
+              "part1": "S10b_block",
+              "feature1": "cylindrical bore (r=2.50 mm, axis +Y at X=630.0) of S10b_block",
+              "part2": "S10b_pin",
+              "feature2": "outer cylindrical surface (r=2.50 mm, axis +Y at X=630.3, axial offset +5 mm) of S10b_pin"
+            }
+          ],
+          "expected_adjustments": [
+            "none"
+          ],
+          "expected_dof": 1,
+          "pitfall": "Pin axis is offset 0.3 mm sideways from hole axis (non-collinear) plus 5 mm axially; should NOT receive axial_shift (solver must pull it in). Note: full-rig model_size (~1 m) makes default 1e-3*model_size line_tol = 1 mm unless a tighter tol is used."
+        }
+      ],
+      "parts": [
+        "S10a_block",
+        "S10a_pin",
+        "S10b_block",
+        "S10b_pin"
+      ],
+      "grounded_part": "S10a_block and S10b_block (bolted to Base_plate)",
+      "expected_joint_type": "REVOLUTE",
+      "expected_adjustments": [
+        "none"
+      ],
+      "expected_dof": 2
+    },
+    {
+      "station": 11,
+      "id": "S11",
+      "name": "Opposing-plane FIXED",
+      "location_mm": [
+        780.0,
+        270.0,
+        0.0
+      ],
+      "parts": [
+        "S11_plateA",
+        "S11_plateB"
+      ],
+      "grounded_part": "S11_plateA (bolted to Base_plate)",
+      "expected_joint_type": "FIXED",
+      "feature_pairs": [
+        {
+          "part1": "S11_plateA",
+          "feature1": "top planar face (Z=10 mm, outward normal +Z) of S11_plateA",
+          "part2": "S11_plateB",
+          "feature2": "bottom planar face (Z=10 mm, outward normal -Z) of S11_plateB"
+        }
+      ],
+      "expected_adjustments": [
+        "flip_z"
+      ],
+      "expected_dof": 0,
+      "pitfall": "Two plates glued face-to-face with antiparallel outward normals (+Z vs -Z); requires flip_z."
+    }
+  ]
+}

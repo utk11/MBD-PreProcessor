@@ -4,17 +4,29 @@ using StaticArrays
 using Statistics
 using Printf
 
-include(joinpath(@__DIR__, "..", "src", "SO3.jl"))
-using .SO3
-include(joinpath(@__DIR__, "..", "src", "Constraints.jl"))
+if !@isdefined(Quat)
+    include(joinpath(@__DIR__, "..", "src", "Quat.jl"))
+end
+using .Quat
+if !@isdefined(Constraints)
+    include(joinpath(@__DIR__, "..", "src", "Constraints.jl"))
+end
 using .Constraints
-include(joinpath(@__DIR__, "..", "src", "LinearSolvers.jl"))
+if !@isdefined(LinearSolvers)
+    include(joinpath(@__DIR__, "..", "src", "LinearSolvers.jl"))
+end
 using .LinearSolvers
-include(joinpath(@__DIR__, "..", "src", "Engine.jl"))
+if !@isdefined(Engine)
+    include(joinpath(@__DIR__, "..", "src", "Engine.jl"))
+end
 using .Engine
-include(joinpath(@__DIR__, "..", "src", "Dynamics.jl"))
+if !@isdefined(Dynamics)
+    include(joinpath(@__DIR__, "..", "src", "Dynamics.jl"))
+end
 using .Dynamics
-include(joinpath(@__DIR__, "..", "bench", "chain_models.jl"))
+if !@isdefined(make_fourbar_chain_model)
+    include(joinpath(@__DIR__, "..", "bench", "chain_models.jl"))
+end
 
 BLAS.set_num_threads(1)
 
@@ -27,39 +39,37 @@ end
 
 function make_free_body_model()::PreparedModelJL
     plan = ComponentPlanJL(
-        Int[], String[], [1], [2], Int[], Int[], Matrix{Int}(undef, 0, 2), 0, 6,
+        Int[], String[], [1], [2], Int[], Int[], Matrix{Int}(undef, 0, 2), 0, 7,
     )
     return PreparedModelJL(
         2, 0, [1], Dict(1 => 2),
         Int[], Int[], Int32[], Int[],
         SVector{3,Float64}[], SVector{3,Float64}[],
-        SMatrix{3,3,Float64,9}[], SMatrix{3,3,Float64,9}[],
+        SVector{4,Float64}[], SVector{4,Float64}[],
         SVector{3,Float64}[],
         ComponentPlanJL[], plan,
     )
 end
 
 function make_box_pendulum(lz::Float64=1.0)::PreparedModelJL
-    I3 = SMatrix{3,3,Float64,9}(I)
     axY = SVector(0.0, 1.0, 0.0)
     d = 0.5 * lz
     plan = ComponentPlanJL(
-        [1], ["hinge"], [1], [2], [0], [6], reshape([-1, 0], 1, 2), 6, 6,
+        [1], ["hinge"], [1], [2], [0], [5], reshape([-1, 0], 1, 2), 5, 7,
     )
     return PreparedModelJL(
-        2, 1, [1], Dict(1 => 2), [1], [2], [JT_REVOLUTE], [6],
+        2, 1, [1], Dict(1 => 2), [1], [2], [JT_REVOLUTE], [5],
         [zero(SVector{3,Float64})], [SVector(0.0, 0.0, d)],
-        [I3], [I3], [axY], [plan], plan,
+        [QUAT_ID], [QUAT_ID], [axY], [plan], plan,
     )
 end
 
 function set_pendulum_angle!(ws::WorkspaceJL, lz::Float64, theta::Float64)
-    I3 = SMatrix{3,3,Float64,9}(I)
-    R = exp_so3(SVector(0.0, theta, 0.0))
+    q = qfrom_axis_angle(SVector(0.0, 1.0, 0.0), theta)
     ws.origin[1] = zero(SVector{3,Float64})
-    ws.rotation[1] = I3
-    ws.origin[2] = R * SVector(0.0, 0.0, -0.5 * lz)
-    ws.rotation[2] = R
+    ws.quat[1] = QUAT_ID
+    ws.origin[2] = qrotate(q, SVector(0.0, 0.0, -0.5 * lz))
+    ws.quat[2] = q
 end
 
 function _reset_dyn!(dyn::DynamicsWorkspaceJL)
@@ -90,7 +100,6 @@ end
 
 """Build a planar four-bar where joint 4 (R1 <-> ground) is replaced by a bushing."""
 function make_fourbar_with_bushing_model()::PreparedModelJL
-    I3 = SMatrix{3,3,Float64,9}(I)
     axZ = SVector(0.0, 0.0, 1.0)
     # 3 movable links (slots 2=L, 3=T, 4=R), 3 hard revolute joints:
     # 1: ground <-> L at (0,0,0)
@@ -100,22 +109,22 @@ function make_fourbar_with_bushing_model()::PreparedModelJL
     slot1 = [1, 2, 3]
     slot2 = [2, 3, 4]
     jtype = fill(JT_REVOLUTE, 3)
-    nrows = fill(6, 3)
+    nrows = fill(5, 3)
     m1_o = [SVector(0.0, 0.0, 0.0), SVector(0.0, 0.5, 0.0), SVector(0.5, 0.0, 0.0)]
     m2_o = [SVector(0.0, -0.5, 0.0), SVector(-0.5, 0.0, 0.0), SVector(0.0, 0.5, 0.0)]
-    m1_R = fill(I3, 3)
-    m2_R = fill(I3, 3)
+    m1_q = fill(QUAT_ID, 3)
+    m2_q = fill(QUAT_ID, 3)
     axes = fill(axZ, 3)
-    scatter = [-1 0; 0 6; 6 12]
+    scatter = [-1 0; 0 7; 7 14]
     plan = ComponentPlanJL(
         [1, 2, 3], ["L_gnd", "L_T", "T_R"],
         [1, 2, 3], [2, 3, 4],
-        [0, 6, 12], [6, 6, 6],
-        scatter, 18, 18,
+        [0, 5, 10], [5, 5, 5],
+        scatter, 15, 21,
     )
     return PreparedModelJL(
         4, 3, [1, 2, 3], Dict(1 => 2, 2 => 3, 3 => 4),
-        slot1, slot2, jtype, nrows, m1_o, m2_o, m1_R, m2_R, axes,
+        slot1, slot2, jtype, nrows, m1_o, m2_o, m1_q, m2_q, axes,
         [plan], plan,
     )
 end
@@ -144,8 +153,8 @@ end
             implicit_theta=0.5,
         )
         dyn = make_dynamics(model, params)
-        ws.origin[1] = zero(SVector{3,Float64}); ws.rotation[1] = I3
-        ws.origin[2] = SVector(x0, 0.0, 0.0);    ws.rotation[2] = I3
+        ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
+        ws.origin[2] = SVector(x0, 0.0, 0.0);    ws.quat[2] = QUAT_ID
         _reset_dyn!(dyn)
 
         ke0, _ = compute_energies(ws, dyn)
@@ -202,8 +211,8 @@ end
             implicit_theta=0.5,
         )
         dyn = make_dynamics(model, params)
-        ws.origin[1] = zero(SVector{3,Float64}); ws.rotation[1] = I3
-        ws.origin[2] = SVector(L0 + 0.2, 0.0, 0.0); ws.rotation[2] = I3
+        ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
+        ws.origin[2] = SVector(L0 + 0.2, 0.0, 0.0); ws.quat[2] = QUAT_ID
         _reset_dyn!(dyn)
 
         nsteps = 6000
@@ -254,8 +263,8 @@ end
                 implicit_theta=theta,
             )
             dyn = make_dynamics(model, params)
-            ws.origin[1] = zero(SVector{3,Float64}); ws.rotation[1] = I3
-            ws.origin[2] = SVector(L0 + 1e-3, 0.0, 0.0); ws.rotation[2] = I3
+            ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
+            ws.origin[2] = SVector(L0 + 1e-3, 0.0, 0.0); ws.quat[2] = QUAT_ID
             _reset_dyn!(dyn)
 
             ke0, _ = compute_energies(ws, dyn)
@@ -293,8 +302,8 @@ end
         params = make_dynamics_params(model, [0.0, m], [I3, box_inertia(m, 0.2, 0.2, 0.2)];
             gravity=SVector(0.0, 0.0, 0.0), force_elements=[tsda], implicit_theta=0.5)
         dyn = make_dynamics(model, params)
-        ws.origin[1] = zero(SVector{3,Float64}); ws.rotation[1] = I3
-        ws.origin[2] = SVector(L0 + 1e-3, 0.0, 0.0); ws.rotation[2] = I3
+        ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
+        ws.origin[2] = SVector(L0 + 1e-3, 0.0, 0.0); ws.quat[2] = QUAT_ID
         _reset_dyn!(dyn)
         ke0, _ = compute_energies(ws, dyn); E0 = ke0 + compute_element_energy(ws, dyn)
         E = E0
@@ -323,7 +332,7 @@ end
         ws = make_workspace(model)
 
         # Part 1: Period test (no gravity)
-        rsda = make_rsda(1, 2, zero(SVector{3,Float64}), SVector(0.0, 0.0, d), I3, I3;
+        rsda = make_rsda(1, 2, zero(SVector{3,Float64}), SVector(0.0, 0.0, d), QUAT_ID, QUAT_ID;
                          axis_local=axY, k=k_rot, c=0.0, free_angle=0.0, preload=0.0)
         params = make_dynamics_params(
             model, [0.0, m], [I3, Ib];
@@ -355,7 +364,7 @@ end
 
         # Part 2: Weak RSDA with initial spin winding > 3 full turns (> 6*pi)
         k_weak = 0.05
-        rsda_weak = make_rsda(1, 2, zero(SVector{3,Float64}), SVector(0.0, 0.0, d), I3, I3;
+        rsda_weak = make_rsda(1, 2, zero(SVector{3,Float64}), SVector(0.0, 0.0, d), QUAT_ID, QUAT_ID;
                               axis_local=axY, k=k_weak, c=0.0, free_angle=0.0, preload=0.0)
         params_w = make_dynamics_params(
             model, [0.0, m], [I3, Ib];
@@ -418,7 +427,7 @@ end
         ct = SVector(200.0, 200.0, 200.0)
         kr = SVector(500.0, 500.0, 500.0)
         cr = SVector(20.0, 20.0, 20.0)
-        bush = make_bushing(1, 2, zero(SVector{3,Float64}), zero(SVector{3,Float64}), I3, I3;
+        bush = make_bushing(1, 2, zero(SVector{3,Float64}), zero(SVector{3,Float64}), QUAT_ID, QUAT_ID;
                             kt=kt, ct=ct, kr=kr, cr=cr)
         params = make_dynamics_params(
             model, [0.0, m], [I3, Ib];
@@ -427,8 +436,8 @@ end
             implicit_theta=0.5,
         )
         dyn = make_dynamics(model, params)
-        ws.origin[1] = zero(SVector{3,Float64}); ws.rotation[1] = I3
-        ws.origin[2] = zero(SVector{3,Float64}); ws.rotation[2] = I3
+        ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
+        ws.origin[2] = zero(SVector{3,Float64}); ws.quat[2] = QUAT_ID
         _reset_dyn!(dyn)
 
         res = step_dynamics!(model, ws, dyn, 1e-3, 3000; linear_solver="dense")
@@ -442,7 +451,7 @@ end
 
         # Part 2: Rotational frequencies about X, Y, Z (no gravity, no damping)
         kr2 = SVector(40.0, 60.0, 80.0)
-        bush_nd = make_bushing(1, 2, zero(SVector{3,Float64}), zero(SVector{3,Float64}), I3, I3;
+        bush_nd = make_bushing(1, 2, zero(SVector{3,Float64}), zero(SVector{3,Float64}), QUAT_ID, QUAT_ID;
                                kt=kt, ct=zero(SVector{3,Float64}), kr=kr2, cr=zero(SVector{3,Float64}))
         params_nd = make_dynamics_params(
             model, [0.0, m], [I3, Ib];
@@ -453,11 +462,11 @@ end
         dyn_nd = make_dynamics(model, params_nd)
         axis_names = ("X", "Y", "Z")
         for ax in 1:3
-            ws.origin[1] = zero(SVector{3,Float64}); ws.rotation[1] = I3
+            ws.origin[1] = zero(SVector{3,Float64}); ws.quat[1] = QUAT_ID
             ws.origin[2] = zero(SVector{3,Float64})
             ang = 0.02  # small rotation
             rot_vec = SVector(ax == 1 ? ang : 0.0, ax == 2 ? ang : 0.0, ax == 3 ? ang : 0.0)
-            ws.rotation[2] = exp_so3(rot_vec)
+            ws.quat[2] = qfrom_rotvec(rot_vec)
             _reset_dyn!(dyn_nd)
 
             w_exact = sqrt(kr2[ax] / Ib[ax, ax])
@@ -499,12 +508,12 @@ end
         # World frame at joint 4 is at (1, 0, 0), identity orientation
         p_j4 = SVector(1.0, 0.0, 0.0)
         m1_o = p_j4
-        m1_R = I3
-        m2_o = transpose(ws.rotation[4]) * (p_j4 - ws.origin[4])
-        m2_R = transpose(ws.rotation[4]) * I3
+        m1_q = QUAT_ID
+        m2_o = qrotate_inv(ws.quat[4], p_j4 - ws.origin[4])
+        m2_q = qconj(ws.quat[4])
 
         bush = make_bushing(
-            1, 4, m1_o, m2_o, m1_R, m2_R;
+            1, 4, m1_o, m2_o, m1_q, m2_q;
             kt=SVector(1e6, 1e6, 1e6),
             ct=SVector(1e2, 1e2, 1e2),
             kr=SVector(1e3, 1e3, 1e3),
@@ -593,20 +602,20 @@ end
         # Capture bushing markers at the initial pose so they start aligned (not twisted ~180 deg)
         ws_init = make_workspace(model)
         set_chain_pose!(ws_init, K, pi - 0.35)
-        b23_m1R = transpose(ws_init.rotation[2])
-        b23_m2R = transpose(ws_init.rotation[3])
-        b45_m1R = transpose(ws_init.rotation[4])
-        b45_m2R = transpose(ws_init.rotation[5])
+        b23_m1q = qconj(ws_init.quat[2])
+        b23_m2q = qconj(ws_init.quat[3])
+        b45_m1q = qconj(ws_init.quat[4])
+        b45_m2q = qconj(ws_init.quat[5])
 
         # Add a mix of TSDA, RSDA, and Bushing elements across consecutive links and ground
         elements = ForceElementJL[
             make_tsda(1, 2, SVector(0.5, 0.0, 0.0), SVector(0.0, 0.25, 0.0); k=500.0, c=5.0, free_length=0.5),
-            make_rsda(1, 2, zero(SVector{3,Float64}), SVector(0.0, -0.5, 0.0), I3, b23_m1R;
+            make_rsda(1, 2, zero(SVector{3,Float64}), SVector(0.0, -0.5, 0.0), QUAT_ID, b23_m1q;
                       axis_local=SVector(0.0, 0.0, 1.0), k=20.0, c=0.5),
-            make_bushing(2, 3, SVector(0.0, 0.5, 0.0), SVector(-0.5, 0.0, 0.0), b23_m1R, b23_m2R;
+            make_bushing(2, 3, SVector(0.0, 0.5, 0.0), SVector(-0.5, 0.0, 0.0), b23_m1q, b23_m2q;
                          kt=SVector(1e4, 1e4, 1e4), ct=SVector(10.0, 10.0, 10.0),
                          kr=SVector(50.0, 50.0, 50.0), cr=SVector(1.0, 1.0, 1.0)),
-            make_bushing(4, 5, zero(SVector{3,Float64}), zero(SVector{3,Float64}), b45_m1R, b45_m2R;
+            make_bushing(4, 5, zero(SVector{3,Float64}), zero(SVector{3,Float64}), b45_m1q, b45_m2q;
                          kt=SVector(5e3, 5e3, 5e3), ct=SVector(5.0, 5.0, 5.0),
                          kr=SVector(25.0, 25.0, 25.0), cr=SVector(0.5, 0.5, 0.5)),
             make_tsda(5, 8, SVector(0.0, 0.2, 0.0), SVector(0.0, 0.2, 0.0); k=300.0, c=2.0, free_length=1.0),
@@ -633,7 +642,7 @@ end
         max_vel_diff = 0.0
         for s in dyn_d.all_movable_slots
             max_pos_diff = max(max_pos_diff, norm(ws_d.origin[s] - ws_s.origin[s]))
-            max_rot_diff = max(max_rot_diff, norm(ws_d.rotation[s] - ws_s.rotation[s]))
+            max_rot_diff = max(max_rot_diff, norm(quat_to_mat(ws_d.quat[s]) - quat_to_mat(ws_s.quat[s])))
             max_vel_diff = max(max_vel_diff, norm(dyn_d.state.v[s] - dyn_s.state.v[s]))
             max_vel_diff = max(max_vel_diff, norm(dyn_d.state.omega[s] - dyn_s.state.omega[s]))
         end
@@ -704,7 +713,7 @@ end
         @test r1.max_vel_drift_after === r2.max_vel_drift_after
         for s in dyn1.all_movable_slots
             @test ws1.origin[s] === ws2.origin[s]
-            @test ws1.rotation[s] === ws2.rotation[s]
+            @test ws1.quat[s] === ws2.quat[s]
             @test dyn1.state.v[s] === dyn2.state.v[s]
             @test dyn1.state.omega[s] === dyn2.state.omega[s]
         end
@@ -715,8 +724,8 @@ end
         p_f = make_dynamics_params(m_free, [0.0, 2.0], [I3, box_inertia(2.0, 0.3, 0.4, 0.5)];
                                    gravity=SVector(0.0, 0.0, -9.81))
         d_f = make_dynamics(m_free, p_f)
-        ws_f.origin[1] = zero(SVector{3,Float64}); ws_f.rotation[1] = I3
-        ws_f.origin[2] = SVector(0.1, 0.2, 0.3);   ws_f.rotation[2] = I3
+        ws_f.origin[1] = zero(SVector{3,Float64}); ws_f.quat[1] = QUAT_ID
+        ws_f.origin[2] = SVector(0.1, 0.2, 0.3);   ws_f.quat[2] = QUAT_ID
         _reset_dyn!(d_f)
         h = 1e-3
         step_dynamics!(m_free, ws_f, d_f, h, 1; linear_solver="dense")
