@@ -64,7 +64,10 @@ class EventLogTests(unittest.TestCase):
         self.assertEqual([e["seq"] for e in only_sel], [1, 3, 5])
 
         limited, latest2 = log.since(0, kinds=["selection_changed"], limit=2)
-        self.assertEqual(latest2, 5)
+        self.assertEqual(latest2, 3)
+        remaining, cursor = log.since(latest2, kinds=["selection_changed"], limit=2)
+        self.assertEqual([e["seq"] for e in remaining], [5])
+        self.assertEqual(cursor, 5)
         self.assertEqual([e["seq"] for e in limited], [1, 3])
 
         zero_limit, latest3 = log.since(0, limit=0)
@@ -98,6 +101,30 @@ class WaitForEventsTests(unittest.TestCase):
             return {"events": events, "latest_seq": latest}
 
         return fetch
+
+    def test_full_page_never_skips_the_next_event(self):
+        for kind, settle, timeout in (("pick_completed", 5, 10),
+                                      ("selection_changed", 0, 10),
+                                      ("selection_changed", 5, 0)):
+            with self.subTest(kind=kind, settle=settle, timeout=timeout):
+                clock = FakeClock()
+                fetch = self._make_fetcher(clock, [(0, kind, "user", {})] * 201)
+                first = wait_for_events(fetch, settle_s=settle, timeout_s=timeout,
+                                        clock=clock, sleep=clock.sleep)
+                self.assertEqual(len(first["events"]), 200)
+                self.assertEqual(first["latest_seq"], 200)
+                next_page = fetch(since=first["latest_seq"])
+                self.assertEqual([ev["seq"] for ev in next_page["events"]], [201])
+
+    def test_agent_only_page_cannot_skip_user_event_on_timeout(self):
+        def fetch(**kwargs):
+            # Older bridges always returned the head of the log.
+            return {"events": [{"seq": i, "source": "agent"} for i in range(1, 201)],
+                    "latest_seq": 201}
+
+        result = wait_for_events(fetch, timeout_s=0)
+        self.assertTrue(result["timed_out"])
+        self.assertEqual(result["latest_seq"], 200)
 
     def test_burst_batching_waits_for_settle(self):
         clock = FakeClock(0.0)

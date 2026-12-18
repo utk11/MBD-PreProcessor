@@ -30,7 +30,7 @@ CONSOLE_BANNER = (
     "WARNING: Code executes inside the live engine process in Main — "
     "mutating state can affect active solver sessions. Solver calls wait on the "
     "shared worker lock while a console command runs.\n"
-    "Available bindings: sessions, dyn_sessions, Engine, Dynamics, SO3, "
+    "Available bindings: sessions, dyn_sessions, Engine, Dynamics, Quat, "
     "Constraints, ForceElements\n"
     "Keys: Enter = run | Shift+Enter = newline | Up/Down = history | Ctrl+L = clear\n"
     "------------------------------------------------------------------------"

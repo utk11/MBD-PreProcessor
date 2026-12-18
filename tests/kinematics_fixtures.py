@@ -17,6 +17,18 @@ TOL = 1e-6
 AXES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
 
 
+def set_box_mass_props(body: RigidBody, lx: float, ly: float, lz: float, density=None) -> None:
+    vol = float(lx * ly * lz)
+    body.volume = vol
+    body.density = density
+    # RigidBody.inertia_tensor is per unit density about COM
+    body.inertia_tensor = np.diag([
+        vol * (ly * ly + lz * lz) / 12.0,
+        vol * (lx * lx + lz * lz) / 12.0,
+        vol * (lx * lx + ly * ly) / 12.0,
+    ])
+
+
 def make_body(body_id, origin, R=None, name=None):
     body = RigidBody(body_id, None, name=name or f"Body_{body_id}")
     origin = np.asarray(origin, dtype=float)

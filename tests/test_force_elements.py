@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.assembly_document import AssemblyDocument
-from core.data_structures import Frame, Joint, JointType, RigidBody
+from core.data_structures import Frame, Joint, JointType
 from core.dynamics import DynamicsSession
 from core.force_elements import (
     Bushing,
@@ -35,19 +35,8 @@ from core.project_store import (
     save_project,
 )
 from gui.control_bridge import ApplicationControlBridge
-from tests.kinematics_fixtures import GROUND_POSE, Ry, joint_world_frame, make_body, make_state, pose_of
+from tests.kinematics_fixtures import GROUND_POSE, Ry, joint_world_frame, make_body, make_state, pose_of, set_box_mass_props
 from tests.test_mcp_control import ControlWindow, spin_until
-
-
-def set_box_mass_props(body: RigidBody, lx: float, ly: float, lz: float, density: float = 1000.0) -> None:
-    vol = float(lx * ly * lz)
-    body.volume = vol
-    body.density = density
-    body.inertia_tensor = np.diag([
-        vol * (ly * ly + lz * lz) / 12.0,
-        vol * (lx * lx + lz * lz) / 12.0,
-        vol * (lx * lx + ly * ly) / 12.0,
-    ])
 
 
 class ForceElementsEndToEndTests(unittest.TestCase):

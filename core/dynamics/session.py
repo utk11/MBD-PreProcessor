@@ -19,6 +19,7 @@ from core.force_elements import Bushing, ForceElement, SpringDamper, TorsionalSp
 from core.kinematics import markers as M
 from core.kinematics.backends.julia_client import (
     get_shared_julia_client,
+    serialize_ground_pose,
     serialize_prepared_model,
 )
 from core.kinematics.prepared import (
@@ -177,13 +178,6 @@ class DynamicsSession:
             self._uploaded_key = key
             self._initialized = False
         return self._model
-
-    def _ground_pose_lists(self):
-        origin, rotation = self.ground_pose
-        return (
-            np.asarray(origin, dtype=float).tolist(),
-            np.asarray(rotation, dtype=float).tolist(),
-        )
 
     def _gather_poses(
         self,
@@ -382,7 +376,7 @@ class DynamicsSession:
         payload = {
             "cmd": "dyn_init",
             "session_id": self._session_id,
-            "ground_pose": self._ground_pose_lists(),
+            "ground_pose": serialize_ground_pose(self.ground_pose),
             "poses": poses_json,
             "masses": masses_json,
             "inertias": inertias_json,
@@ -539,7 +533,7 @@ class DynamicsSession:
                 np.asarray(ground_pose[0], dtype=np.float64).copy(),
                 np.asarray(ground_pose[1], dtype=np.float64).copy(),
             )
-            payload["ground_pose"] = self._ground_pose_lists()
+            payload["ground_pose"] = serialize_ground_pose(self.ground_pose)
         if poses is not None:
             payload["poses"] = {
                 str(int(bid)): [

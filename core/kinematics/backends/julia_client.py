@@ -61,6 +61,14 @@ def _serialize_plan(plan: ComponentPlan) -> Dict[str, Any]:
     }
 
 
+def serialize_ground_pose(ground_pose):
+    origin, rotation = ground_pose
+    return (
+        np.asarray(origin, dtype=float).tolist(),
+        np.asarray(rotation, dtype=float).tolist(),
+    )
+
+
 def serialize_prepared_model(model: PreparedModel) -> Dict[str, Any]:
     return {
         "n_slots": int(model.n_slots),

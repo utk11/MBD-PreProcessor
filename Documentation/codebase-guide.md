@@ -55,7 +55,14 @@ functions instead of line numbers, because line numbers shift.
    that Python talks to over JSON.
 6. **Agent control:** `mcp_server.py` and `gui/control_bridge.py` let an LLM
    agent drive the app. The benchmarks were recorded this way.
-7. **Export:** `export/exporter.py` writes JSON plus OBJ meshes.
+7. **Export** – `export/exporter.py` writes JSON plus OBJ meshes. Version 1.1
+   adds `gravity_m_s2` and per-body `density_kg_m3`, `mass_kg` and
+   `inertia_kg_m2` about the COM. The legacy `inertia_tensor` remains per unit
+   density. The `forces`, `torques` and `force_elements` arrays use the same
+   records as project files. Force directions and torque axes are world vectors.
+   Load frames are in world coordinates, and captured element markers are local
+   to their respective bodies. Lengths, angles, forces and torques use metres,
+   radians, newtons and newton-metres.
 
 ---
 
@@ -275,16 +282,10 @@ row `q·q − 1 = 0` per movable body:
 - **Threading:** the Qt main thread never blocks on a solve. The worker thread
   is the only owner of `KinematicSolver`, and the Julia client serializes calls
   with a lock.
-- **Stale text and known gaps:**
-  - `solve_scheduler.py`'s docstring still says "JAX session".
-  - The Python tests `test_kinematics`, `test_linear_methods`,
-    `test_architecture`, `test_refactor_regressions` and `test_solver_selection`
-    still import modules from the removed JAX engine. `test_joint_renderer`
-    mocks no longer match the batched rendering.
 - **How to run things:**
-  - Python tests use `~/miniconda3/envs/mbd-preprocessor/bin/python`. Run
-    them as scripts with `PYTHONPATH=. QT_QPA_PLATFORM=offscreen`; pytest is not
-    installed.
+  - Run `python -m unittest discover -s tests -v` in the project environment.
+    The OpenCASCADE integration tests require a display. On headless Linux,
+    run `xvfb-run -a python -m unittest discover -s tests -v`.
   - Julia tests: `julia --project=julia_engine --startup-file=no
     julia_engine/test/<file>.jl`
   - Benchmark: `julia_engine/bench/bench_sparse.jl`

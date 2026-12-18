@@ -80,6 +80,7 @@ from gui.body_tree_widget import BodyTreeWidget
 from gui.property_panel import PropertyPanel
 from gui.viewer_3d import SelectableViewer3d
 from gui.joint_dialog import JointCreationDialog
+from gui.joint_workspace import JointWorkspace
 from gui.force_dialog import ForceDialog
 from gui.torque_dialog import TorqueDialog
 from gui.motor_dialog import MotorDialog
@@ -112,7 +113,7 @@ from visualization.agent_highlight_renderer import AgentHighlightRenderer
 # Import export module
 from export.exporter import AssemblyExporter
 
-# Kinematic assembly solver (JAX-backed session). The GUI commits results itself.
+# Kinematic assembly solver (Julia-backed session). The GUI commits results itself.
 
 
 class ImportPayload:
@@ -246,9 +247,12 @@ class MainWindow(QMainWindow):
         self.pick_banner.setVisible(False)
         viewer_layout.addWidget(self.pick_banner)
 
-        self.viewer_3d = SelectableViewer3d(self.viewer_container)
+        self.viewer_splitter = QSplitter(Qt.Horizontal, self.viewer_container)
+        self.viewer_splitter.setChildrenCollapsible(False)
+        self.viewer_3d = SelectableViewer3d(self.viewer_splitter)
         self.viewer_3d.setMinimumWidth(320)
-        viewer_layout.addWidget(self.viewer_3d, 1)
+        self.viewer_splitter.addWidget(self.viewer_3d)
+        viewer_layout.addWidget(self.viewer_splitter, 1)
         self.main_splitter.addWidget(self.viewer_container)
         
         # Create property panel (right panel)
@@ -325,8 +329,6 @@ class MainWindow(QMainWindow):
         self.body_tree.delete_frame_requested.connect(self.on_frame_deleted)
         self.body_tree.delete_body_requested.connect(self.on_body_deleted)
         self.body_tree.delete_multiple_bodies_requested.connect(self.on_multiple_bodies_deleted)
-        self.body_tree.isolate_body_requested.connect(self.on_isolate_body)
-        self.body_tree.exit_isolation_requested.connect(self.on_exit_isolation)
         
         # Connect viewer click selection
         self.viewer_3d.on_body_clicked = self.on_body_clicked_in_viewer
@@ -392,9 +394,8 @@ class MainWindow(QMainWindow):
         self.forces = self.document.forces
         self.torques = self.document.torques
         
-        # Isolation mode state
-        self.isolation_active: bool = False
-        self.isolated_body_id: Optional[int] = None
+        # Modeless three-view joint creation workspace (body views created lazily)
+        self.joint_workspace = JointWorkspace(self, self.viewer_splitter)
         
         # Connect property panel selection mode changes
         self.property_panel.selection_mode_changed.connect(self.on_selection_mode_changed)
@@ -595,6 +596,8 @@ class MainWindow(QMainWindow):
         """Keep Qt worker owners alive until active work and cleanup finish."""
         if not self._close_requested:
             self._close_requested = True
+            if getattr(self, "joint_workspace", None) is not None:
+                self.joint_workspace.close()
             self._save_ui_settings()
             if getattr(self, "dynamics_player", None) is not None:
                 self.dynamics_player.stop()
@@ -899,6 +902,7 @@ class MainWindow(QMainWindow):
         self._pending_project = project
         self._pending_load_interactive = interactive
         self.property_panel.set_selection_mode("Body")
+        self._set_all_viewers_selection_mode("Body")
         self.setEnabled(False)
         if hasattr(self, 'statusBar'):
             self.statusBar().showMessage("Loading STEP file...")
@@ -915,6 +919,8 @@ class MainWindow(QMainWindow):
 
     def _clear_ui_for_new_load(self):
         """Clear all previous data (called on main thread before starting load)."""
+        if getattr(self, "joint_workspace", None) is not None:
+            self.joint_workspace.close()
         if getattr(self, "dynamics_player", None) is not None:
             self.dynamics_player.stop("idle")
             self.dynamics_player.release()
@@ -1246,6 +1252,8 @@ class MainWindow(QMainWindow):
         """Follow a committed pose. The reference frame itself is not rewritten."""
         self._sync_highlight_transforms(body_id)
         self._sync_body_attached_frames(body_id, update_viewer=False)
+        if getattr(self, "joint_workspace", None) is not None:
+            self.joint_workspace.on_body_pose_changed(body_id)
         for el_name in self.document.force_elements_by_body.get(int(body_id), ()):
             el = self.document.force_elements.get(el_name)
             if el is not None:
@@ -1395,7 +1403,7 @@ class MainWindow(QMainWindow):
 
         # Ensure the property panel and viewer are in Body selection mode (important for dragging)
         self.property_panel.set_selection_mode("Body")
-        self.viewer_3d.set_selection_mode("Body")
+        self._set_all_viewers_selection_mode("Body")
         
         # Hide previous body's local frame if any
         if self.selected_body_id is not None:
@@ -1501,6 +1509,16 @@ class MainWindow(QMainWindow):
         self.frame_renderer.set_all_frames_visibility(visible)
         print(f"All frames visibility set to {visible}")
 
+    def _set_all_viewers_selection_mode(self, mode: str):
+        """Apply selection mode to the main viewer and any active joint workspace views."""
+        self.viewer_3d.set_selection_mode(mode)
+        if getattr(self, "joint_workspace", None) is not None:
+            self.joint_workspace.set_selection_mode(mode)
+
+    def _notify_joint_workspace_frames_changed(self):
+        if getattr(self, "joint_workspace", None) is not None and self.joint_workspace.is_active:
+            self.joint_workspace.refresh_frames()
+
     def on_selection_mode_changed(self, mode: str):
         """
         Handle selection mode change from property panel
@@ -1508,27 +1526,39 @@ class MainWindow(QMainWindow):
         Args:
             mode: "Body", "Face", "Edge", or "Vertex"
         """
-        self.viewer_3d.set_selection_mode(mode)
+        self._set_all_viewers_selection_mode(mode)
         print(f"Selection mode changed to: {mode}")
         
         # Clear specific highlights when switching modes
+        jw = getattr(self, "joint_workspace", None)
         if mode == "Body":
             self.face_renderer.clear_highlight()
             self.edge_renderer.clear_highlight()
             self.vertex_renderer.clear_highlight()
+            if jw is not None:
+                jw.clear_selection_highlights()
         elif mode == "Face":
             # Keep body highlight? Usually yes, to see context. 
             # But clear edge and vertex highlight.
             self.edge_renderer.clear_highlight()
             self.vertex_renderer.clear_highlight()
+            if jw is not None:
+                jw.clear_selection_highlights("edge")
+                jw.clear_selection_highlights("vertex")
         elif mode == "Edge":
             # Clear face and vertex highlight.
             self.face_renderer.clear_highlight()
             self.vertex_renderer.clear_highlight()
+            if jw is not None:
+                jw.clear_selection_highlights("face")
+                jw.clear_selection_highlights("vertex")
         elif mode == "Vertex":
             # Clear face and edge highlight.
             self.face_renderer.clear_highlight()
             self.edge_renderer.clear_highlight()
+            if jw is not None:
+                jw.clear_selection_highlights("face")
+                jw.clear_selection_highlights("edge")
         self._emit_event("selection_mode_changed", {"mode": str(mode)}, source="user")
     
     def _body_trsf(self, body_id: int):
@@ -1592,6 +1622,8 @@ class MainWindow(QMainWindow):
         self.face_renderer.highlight_faces(face_items)
         self.edge_renderer.highlight_edges(edge_items)
         self.vertex_renderer.highlight_vertices(vertex_items)
+        if getattr(self, "joint_workspace", None) is not None:
+            self.joint_workspace.sync_selection_highlights(face_items, edge_items, vertex_items)
         self.property_panel.set_user_selection_count(len(self.user_selection))
 
     def _record_user_pick(self, kind: str, body_id: int, index: int, append: bool = False):
@@ -1659,6 +1691,8 @@ class MainWindow(QMainWindow):
         self.face_renderer.clear_highlight(update_viewer=False)
         self.edge_renderer.clear_highlight(update_viewer=False)
         self.vertex_renderer.clear_highlight(update_viewer=True)
+        if getattr(self, "joint_workspace", None) is not None:
+            self.joint_workspace.clear_selection_highlights()
         self.property_panel.set_user_selection_count(0)
         if emit_event and cleared > 0:
             self._emit_event("selection_changed", {"items": [], "count": 0}, source="user")
@@ -1741,6 +1775,7 @@ class MainWindow(QMainWindow):
             {"name": frame.name, "bodies": [body_id], "created_by": frame.created_by},
             source="agent" if frame.created_by == "agent" else "user",
         )
+        self._notify_joint_workspace_frames_changed()
         return frame
 
     def _model_size(self) -> float:
@@ -1900,7 +1935,7 @@ class MainWindow(QMainWindow):
         self.clear_user_selection(emit_event=False)
         mode_name = kind_l.capitalize()
         self.property_panel.set_selection_mode(mode_name)
-        self.viewer_3d.set_selection_mode(mode_name)
+        self._set_all_viewers_selection_mode(mode_name)
 
         self._active_pick_request = {
             "operation": operation,
@@ -2328,6 +2363,7 @@ class MainWindow(QMainWindow):
             {"name": frame_name, "bodies": [int(body_id)], "created_by": frame.created_by},
             source="user",
         )
+        self._notify_joint_workspace_frames_changed()
         cm = getattr(face_props, "center_model", None)
         print(
             f"Created frame '{frame_name}' from face {face_index} on body {body_id} "
@@ -2369,6 +2405,7 @@ class MainWindow(QMainWindow):
             {"name": frame_name, "bodies": [int(body_id)], "created_by": frame.created_by},
             source="user",
         )
+        self._notify_joint_workspace_frames_changed()
         print(f"Created frame '{frame_name}' from edge {edge_index} on body {body_id} at {frame.origin}")
 
     def on_create_frame_from_vertex(self):
@@ -2406,6 +2443,7 @@ class MainWindow(QMainWindow):
             {"name": frame_name, "bodies": [int(body_id)], "created_by": frame.created_by},
             source="user",
         )
+        self._notify_joint_workspace_frames_changed()
         print(f"Created frame '{frame_name}' from vertex {vertex_index} on body {body_id} at {frame.origin}")
 
     def _rerender_user_frame(self, frame_name: str):
@@ -2516,6 +2554,7 @@ class MainWindow(QMainWindow):
                 },
                 source=source,
             )
+            self._notify_joint_workspace_frames_changed()
     
     def on_body_deleted(self, body_id: int):
         """Handle body deletion request."""
@@ -2596,6 +2635,8 @@ class MainWindow(QMainWindow):
         if self.controller.coordinator is not None:
             self.controller.coordinator.forget(change.deleted_body_ids)
         self.controller.on_topology_changed()
+        if getattr(self, "joint_workspace", None) is not None and self.joint_workspace.is_active:
+            self.joint_workspace.refresh_bodies()
         self.display.Repaint()
         print(f"Deleted bodies: {change.deleted_body_ids}")
             
@@ -2607,6 +2648,7 @@ class MainWindow(QMainWindow):
             # Update frame object
             frame.origin = np.array(position)
             self._rerender_user_frame(frame_name)
+            self._notify_joint_workspace_frames_changed()
 
     def on_frame_rotation_changed(self, frame_name: str, angles: Tuple[float, float, float]):
         """Handle manual frame rotation update"""
@@ -2619,6 +2661,7 @@ class MainWindow(QMainWindow):
             # Update axis display in property panel (avoids full reload to keep focus, 
             # but show_frame_properties blocks signals so it is safe)
             self.property_panel.show_frame_properties(frame)
+            self._notify_joint_workspace_frames_changed()
 
     def on_body_visibility_changed(self, body_id: int, visible: bool):
         """Handle body visibility change"""
@@ -2641,84 +2684,33 @@ class MainWindow(QMainWindow):
                 body.contact_enabled = contact_enabled
                 break
     
-    def on_isolate_body(self, body_id: int):
-        """
-        Isolate a specific body - hide all others
-        
-        Args:
-            body_id: ID of the body to isolate
-        """
-        print(f"Isolating body {body_id}")
-        
-        # Hide all bodies except the target
-        for body in self.bodies:
-            visible = (body.id == body_id)
-            self.body_renderer.set_body_visibility(body.id, visible)
-        
-        # Update isolation state
-        self.isolation_active = True
-        self.isolated_body_id = body_id
-        
-        QMessageBox.information(
-            self, 
-            "Isolation Active", 
-            f"Body '{next((b.name for b in self.bodies if b.id == body_id), body_id)}' isolated.\nRight-click and select 'Exit Isolation' to show all bodies."
-        )
-    
-    def on_exit_isolation(self):
-        """
-        Exit isolation mode - show all bodies
-        """
-        print("Exiting isolation mode")
-        
-        # Show all bodies
-        for body in self.bodies:
-            self.body_renderer.set_body_visibility(body.id, True)
-        
-        # Reset isolation state
-        self.isolation_active = False
-        self.isolated_body_id = None
-        
-        print("All bodies visible")
-
     def create_joint(self):
-        """Open dialog to create a new joint"""
-        # Ensure we have bodies logic: if only Ground is there, that's not enough usually, but maybe it is for debugging.
-        # But ground is always created on init. Step file loading bodies.
-        
+        """Open the modeless three-view joint creation workspace."""
+        if self.joint_workspace.is_active:
+            self.joint_workspace.focus()
+            return
+
         all_bodies = [self.ground_body] + self.bodies
 
         if len(all_bodies) < 2:
-             QMessageBox.warning(self, "Not Enough Bodies", "Need at least two bodies (including Ground) to create a joint.")
-             return
+            QMessageBox.warning(
+                self, "Not Enough Bodies",
+                "Need at least two bodies (including Ground) to create a joint.",
+            )
+            return
 
-        # Gather all available frames
         frame_options = {
             int(body.id): self._joint_frames_for_body(int(body.id))
             for body in all_bodies
         }
-        if any(not options for options in frame_options.values()):
-            QMessageBox.information(
-                self, "Joint Frames Needed",
-                "Each body needs an available frame. Create a frame on the intended "
-                "face, edge, or vertex, then create the joint.",
-            )
-            return
+        self.joint_workspace.open(all_bodies, frame_options, model_size=self._model_size())
 
-        dialog = JointCreationDialog(all_bodies, frame_options, self, model_size=self._model_size())
-        dialog.preview_changed.connect(self._preview_joint_frames)
-        try:
-            accepted = dialog.exec()
-        finally:
-            self.joint_renderer.clear_preview()
-        if not accepted:
-            return
-
-        request = dialog.get_data()
+    def _finalize_joint_creation(self, request: dict) -> bool:
+        """Create and register a joint from the workspace panel data. Returns True on success."""
         name = request["name"]
         if name in self.joints:
             QMessageBox.warning(self, "Duplicate Name", f"Joint '{name}' already exists.")
-            return
+            return False
         bodies_by_id = {-1: self.ground_body, **{int(body.id): body for body in self.bodies}}
         try:
             joint = make_joint(
@@ -2743,7 +2735,7 @@ class MainWindow(QMainWindow):
             )
         except (TypeError, ValueError) as error:
             QMessageBox.warning(self, "Invalid Joint Frames", str(error))
-            return
+            return False
 
         self.document.add_joint(joint)
         if request["assemble"]:
@@ -2772,6 +2764,7 @@ class MainWindow(QMainWindow):
             evt_data,
             source="user",
         )
+        return True
 
     def _joint_frames_for_body(self, body_id: int):
         """List only frames owned by this joint endpoint's body."""
@@ -2812,6 +2805,8 @@ class MainWindow(QMainWindow):
             world1 = self._resolve_joint_preview_frame(frame1, body_by_id.get(frame1.owner_body_id))
             world2 = self._resolve_joint_preview_frame(frame2, body_by_id.get(frame2.owner_body_id))
             dialog = self.sender()
+            if dialog is None or not hasattr(dialog, "get_data"):
+                dialog = self.joint_workspace.dialog if getattr(self, "joint_workspace", None) is not None else None
             if dialog is not None:
                 request = dialog.get_data()
                 jtype = request["joint_type"]
@@ -3186,6 +3181,8 @@ class MainWindow(QMainWindow):
             self.body_tree.set_editing_enabled(bool(enabled))
         if hasattr(self, "property_panel") and self.property_panel is not None:
             self.property_panel.set_editing_enabled(bool(enabled))
+        if not enabled and getattr(self, "joint_workspace", None) is not None and self.joint_workspace.is_active:
+            self.joint_workspace.close()
 
     def toggle_play_pause_simulation(self):
         """Play/Pause toggle bound to toolbar button, Simulation menu, and Space."""
@@ -3516,8 +3513,13 @@ class MainWindow(QMainWindow):
         )
         
         if filepath:
-            # Perform export
+            settings = self.sim_settings_dock.get_settings()
             success = AssemblyExporter.export_assembly_to_json(
+                forces=self.document.forces,
+                torques=self.document.torques,
+                force_elements=self.document.force_elements,
+                default_density=settings["default_density"],
+                gravity=settings["gravity"],
                 bodies=self.bodies,
                 joints=self.joints,
                 frames=self.created_frames,

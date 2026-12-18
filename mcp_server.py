@@ -378,7 +378,7 @@ def build_server(socket_name="mbd-preprocessor"):
 
     @server.tool(annotations=read)
     def get_events(since: int = 0, kinds: list[str] | None = None, limit: int = 200) -> dict:
-        """Return buffered user/agent/system activity events with seq > since immediately without blocking the GUI. Workflow: read latest_event_seq from get_state, then loop wait_for_events(since=latest_event_seq) (or poll get_events) to react to user activity."""
+        """Return buffered events with seq > since. Pass latest_seq as since on the next call to continue after this page. Use limit=0 to read the current log head without fetching events."""
         args = {"since": since, "limit": limit}
         if kinds is not None:
             args["kinds"] = kinds

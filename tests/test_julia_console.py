@@ -131,7 +131,7 @@ class JuliaConsoleProtocolTests(unittest.TestCase):
             res = self.client.eval(
                 f'(haskey(sessions, "{sid}"), isdefined(Main, :dyn_sessions), '
                 'isdefined(Main, :Engine), isdefined(Main, :Dynamics), '
-                'isdefined(Main, :SO3), isdefined(Main, :Constraints), '
+                'isdefined(Main, :Quat), isdefined(Main, :Constraints), '
                 'isdefined(Main, :ForceElements))'
             )
             self.assertIsNone(res["error"])

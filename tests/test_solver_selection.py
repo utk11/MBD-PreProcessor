@@ -49,8 +49,8 @@ class SolverSelectionTests(unittest.TestCase):
         MainWindow.create_solver_toolbar(window)
         selector = window.solver_selector
         self.assertEqual(selector.currentData(), "dense")
-        self.assertEqual(selector.count(), 4)
-        self.assertEqual([selector.itemData(i) for i in range(4)], [key for key, _ in SOLVER_CHOICES])
+        self.assertEqual(selector.count(), len(SOLVER_CHOICES))
+        self.assertEqual([selector.itemData(i) for i in range(selector.count())], [key for key, _ in SOLVER_CHOICES])
         old_intent = queue.submit_assembly()
         queue.pop_for_dispatch()
         old_request = window.controller._build_request(old_intent)
@@ -69,10 +69,10 @@ class SolverSelectionTests(unittest.TestCase):
         window.controller._show_failure.assert_not_called()
         np.testing.assert_array_equal(window.document.state.get_body_pose(1).origin, before)
         self.assertTrue(queue.prewarm_needed)
-        self.assertEqual(scheduler.request_prewarm.call_count, 3)
+        self.assertEqual(scheduler.request_prewarm.call_count, len(SOLVER_CHOICES) - 1)
         with self.assertRaises(ValueError):
             window.controller.set_linear_solver("invalid")
-        self.assertEqual(window.controller.linear_solver_name, "lsmr")
+        self.assertEqual(window.controller.linear_solver_name, "sparse")
         # Returning to dense also snapshots the selected method for assembly.
         selector.setCurrentIndex(selector.findData("dense"))
         self.assertEqual(window.controller._build_request(queue.submit_assembly()).linear_solver, "dense")
@@ -95,7 +95,7 @@ class SolverSelectionTests(unittest.TestCase):
         self.assertIsNone(queue.submit_drag(1, np.zeros(3)))
         self.assertIs(queue.pending, latest)
 
-    def test_real_worker_uses_each_choice_for_assembly_and_drag_without_recompile(self):
+    def test_real_worker_uses_each_choice_for_assembly_and_drag_without_worker_restart(self):
         window = self.make_window()
         window.controller = ApplicationController(window)
         MainWindow.create_solver_toolbar(window)
@@ -112,9 +112,9 @@ class SolverSelectionTests(unittest.TestCase):
             scheduler.request_prewarm()
             self.assertTrue(spin_until(idle, 30000))
             session = scheduler._worker._solver
-            compiled = session.evaluator.compile_count
-            self.assertGreater(compiled, 0)
-            for key in ("superlu", "cg", "lsmr", "dense"):
+            boots = session._client.boot_count
+            self.assertGreater(boots, 0)
+            for key, _ in reversed(SOLVER_CHOICES):
                 with self.subTest(method=key):
                     window.solver_selector.setCurrentIndex(window.solver_selector.findData(key))
                     self.assertTrue(spin_until(idle, 30000))
@@ -139,8 +139,9 @@ class SolverSelectionTests(unittest.TestCase):
                     self.assertTrue(drags[-1][0].finite)
                     self.assertLess(drags[-1][0].max_residual, 1e-6)
                     self.assertEqual(session.linear_solver_name, key)
-                    self.assertEqual(session.evaluator.compile_count, compiled)
-                    self.assertEqual(session._workspace.jacobian.size == 0, key != "dense")
+                    self.assertEqual(session._client.boot_count, boots)
+                    self.assertEqual(report.linear_solver, key)
+                    self.assertEqual(drags[-1][0].linear_solver, key)
         finally:
             scheduler.shutdown()
             self.assertTrue(spin_until(lambda: scheduler.is_stopped, 30000))
