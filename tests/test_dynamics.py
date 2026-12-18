@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.data_structures import Force, Frame, Joint, JointType, RigidBody, State, Torque
+from core.data_structures import Force, Frame, Joint, JointType, State, Torque
 from core.dynamics import DynamicsSession, commit_poses
 from core.kinematics import KinematicSolver, capture_joint_markers
 from core.project_store import build_payload, apply_project, LoadedProject, PROJECT_SCHEMA_VERSION
@@ -27,19 +27,8 @@ from tests.kinematics_fixtures import (
     make_body,
     make_state,
     pose_of,
+    set_box_mass_props,
 )
-
-
-def set_box_mass_props(body: RigidBody, lx: float, ly: float, lz: float, density=None) -> None:
-    vol = float(lx * ly * lz)
-    body.volume = vol
-    body.density = density
-    # RigidBody.inertia_tensor is per unit density about COM
-    body.inertia_tensor = np.diag([
-        vol * (ly * ly + lz * lz) / 12.0,
-        vol * (lx * lx + lz * lz) / 12.0,
-        vol * (lx * lx + ly * ly) / 12.0,
-    ])
 
 
 class ForwardDynamicsEndToEndTests(unittest.TestCase):

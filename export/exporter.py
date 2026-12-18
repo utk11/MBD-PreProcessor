@@ -12,15 +12,18 @@ import os
 import numpy as np
 from typing import List, Dict, Optional
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from OCC.Core.TopoDS import TopoDS_Shape
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.TopExp import TopExp_Explorer
-from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
 from OCC.Core.BRep import BRep_Tool
 from OCC.Core.gp import gp_Pnt
 
 from core.data_structures import RigidBody, Joint, Frame
+from core.dynamics import DEFAULT_DENSITY, DEFAULT_GRAVITY
 from core.kinematics.markers import marker_world
+from core.project_store import serialize_loads
 from core.transforms import body_world_pose, reference_pose
 
 
@@ -35,7 +38,13 @@ class AssemblyExporter:
         ground_body: RigidBody,
         unit_scale: float,
         output_path: str,
-        export_meshes: bool = True
+        export_meshes: bool = True,
+        *,
+        forces=None,
+        torques=None,
+        force_elements=None,
+        default_density: float = DEFAULT_DENSITY,
+        gravity=DEFAULT_GRAVITY,
     ) -> bool:
         """
         Export complete assembly to JSON format with all coordinates in global world frame
@@ -48,6 +57,9 @@ class AssemblyExporter:
             unit_scale: Unit scale factor from STEP file
             output_path: Path to save JSON file
             export_meshes: Whether to export OBJ meshes alongside JSON
+            forces, torques, force_elements: Name-indexed load mappings.
+            default_density: Density in kg/m³ for bodies without an override.
+            gravity: World acceleration in m/s².
             
         Returns:
             True if export successful, False otherwise
@@ -73,27 +85,36 @@ class AssemblyExporter:
             if export_meshes:
                 meshes_dir = output_dir / mesh_rel_dir
                 print(f"Exporting meshes to {meshes_dir}")
-                AssemblyExporter.export_body_meshes_to_obj(bodies, str(meshes_dir), unit_scale)
+                if not AssemblyExporter.export_body_meshes_to_obj(bodies, str(meshes_dir), unit_scale):
+                    return False
 
             # Serialize bodies with mesh paths
             serialized_bodies = []
             for body in bodies:
                 mesh_uri = None
                 if export_meshes and body.shape is not None:
-                     mesh_uri = f"{mesh_rel_dir}/{AssemblyExporter._get_mesh_filename(body)}"
+                    mesh_uri = f"{mesh_rel_dir}/{AssemblyExporter._get_mesh_filename(body)}"
                 
-                serialized_bodies.append(AssemblyExporter._serialize_body(body, mesh_uri))
+                record = AssemblyExporter._serialize_body(body, mesh_uri)
+                density = float(default_density if body.density is None else body.density)
+                record["density_kg_m3"] = density
+                record["mass_kg"] = density * record["volume"]
+                inertia = np.asarray(record["inertia_tensor"])
+                record["inertia_kg_m2"] = (density * 0.5 * (inertia + inertia.T)).tolist()
+                serialized_bodies.append(record)
 
             # Build the assembly data structure
             assembly_data = {
                 "metadata": {
-                    "version": "1.0",
+                    "version": "1.1",
                     "description": "Multi-Body Dynamics Assembly Export",
                     "coordinate_system": "global_world_frame",
                     "unit_scale": 1.0,  # All geometry and physics data normalized to meters
                     "original_unit_scale": unit_scale,
                     "units": "meters"
                 },
+                "gravity_m_s2": [float(component) for component in gravity],
+                **serialize_loads(forces or {}, torques or {}, force_elements or {}),
                 "ground_body": AssemblyExporter._serialize_body(ground_body),
                 "bodies": serialized_bodies,
                 "joints": [AssemblyExporter._serialize_joint(joint, bodies, ground_body) for joint in joints.values()],
@@ -271,7 +292,7 @@ class AssemblyExporter:
         unit_scale: float = 1.0
     ) -> bool:
         """
-        Export all body geometries as OBJ mesh files (in world frame coordinates)
+        Export body-local OBJ meshes, publishing only after all shapes tessellate.
         
         Args:
             bodies: List of rigid bodies to export
@@ -285,25 +306,27 @@ class AssemblyExporter:
             output_path = Path(output_dir)
             output_path.mkdir(parents=True, exist_ok=True)
             
-            for body in bodies:
-                if body.shape is None:
-                    print(f"Skipping body {body.name} (no geometry)")
-                    continue
-                
-                # Create safe filename
-                filename = AssemblyExporter._get_mesh_filename(body)
-                filepath = output_path / filename
-                
-                # Export this body to OBJ (in body's local frame)
-                success = AssemblyExporter._export_shape_to_obj(
-                    body.shape, str(filepath), body.name, unit_scale, body
-                )
-                
-                if success:
-                    print(f"Exported {body.name} to {filename}")
-                else:
-                    print(f"Failed to export {body.name}")
-            
+            # A later tessellation or write failure must leave previous meshes intact.
+            with TemporaryDirectory(dir=output_path) as staging:
+                pending = []
+                for body in bodies:
+                    if body.shape is None:
+                        continue
+                    filename = AssemblyExporter._get_mesh_filename(body)
+                    if Path(filename).name != filename:
+                        raise ValueError(f"Invalid mesh filename: {filename}")
+                    staged = Path(staging) / filename
+                    success = AssemblyExporter._export_shape_to_obj(
+                        body.shape, str(staged), body.name, unit_scale, body
+                    )
+                    if not success or not staged.is_file() or not staged.stat().st_size:
+                        print(f"Failed to export {body.name}")
+                        return False
+                    pending.append(staged)
+
+                for staged in pending:
+                    staged.replace(output_path / staged.name)
+
             print(f"\nAll body meshes exported to: {output_dir}")
             return True
             
@@ -344,6 +367,9 @@ class AssemblyExporter:
             vertex_map = {}  # Map (x,y,z) to vertex index
             vertex_index = 1  # OBJ uses 1-based indexing
             
+            if body is not None:
+                ref_origin, ref_rotation = reference_pose(body)
+
             # Explore all faces in the shape
             face_explorer = TopExp_Explorer(shape, TopAbs_FACE)
             
@@ -354,61 +380,71 @@ class AssemblyExporter:
                 # Get triangulation for this face
                 face_triangulation = BRep_Tool.Triangulation(face, location)
                 
-                if face_triangulation is not None:
-                    # Get transformation
-                    transform = location.Transformation()
-                    
-                    # Get nodes (vertices)
-                    num_nodes = face_triangulation.NbNodes()
-                    
-                    # Map local node indices to global vertex indices
-                    local_to_global = {}
-                    
-                    for i in range(1, num_nodes + 1):
-                        # Get vertex and transform to world coordinates
-                        pnt = face_triangulation.Node(i)
-                        pnt.Transform(transform)
-                        
-                        # Get coordinates in world frame and scale to meters
-                        world_coords = np.array([pnt.X() * scale_factor, pnt.Y() * scale_factor, pnt.Z() * scale_factor])
-                        
-                        # Mesh vertices stay in the reference frame, not the live pose.
-                        if body is not None:
-                            ref_origin, ref_rotation = reference_pose(body)
-                            translated = world_coords - ref_origin
-                            local_coords = ref_rotation.T @ translated
-                            coords = tuple(local_coords)
-                        else:
-                            coords = tuple(world_coords)
-                        
-                        # Check if this vertex already exists (with tolerance)
-                        vertex_key = tuple(round(c, 6) for c in coords)
-                        
-                        if vertex_key not in vertex_map:
-                            vertices.append(coords)
-                            vertex_map[vertex_key] = vertex_index
-                            local_to_global[i] = vertex_index
-                            vertex_index += 1
-                        else:
-                            local_to_global[i] = vertex_map[vertex_key]
-                    
-                    # Get triangles (faces)
-                    num_triangles = face_triangulation.NbTriangles()
-                    
-                    for i in range(1, num_triangles + 1):
-                        triangle = face_triangulation.Triangle(i)
-                        n1, n2, n3 = triangle.Get()
-                        
-                        # Map to global indices
-                        v1 = local_to_global[n1]
-                        v2 = local_to_global[n2]
-                        v3 = local_to_global[n3]
-                        
-                        # OBJ face format: indices are 1-based
-                        faces.append((v1, v2, v3))
-                
+                if face_triangulation is None or not face_triangulation.NbTriangles():
+                    print(f"Missing face triangulation for {name}")
+                    return False
+
+                transform = location.Transformation()
+                # OCC triangulates the underlying surface. A reversed face or
+                # a mirrored placement reverses its winding, and two cancel.
+                flip = (face.Orientation() == TopAbs_REVERSED) != transform.IsNegative()
+
+                # Get nodes (vertices)
+                num_nodes = face_triangulation.NbNodes()
+
+                # Map local node indices to global vertex indices
+                local_to_global = {}
+
+                for i in range(1, num_nodes + 1):
+                    # Get vertex and transform to world coordinates
+                    pnt = face_triangulation.Node(i)
+                    pnt.Transform(transform)
+
+                    # Get coordinates in world frame and scale to meters
+                    world_coords = np.array([pnt.X() * scale_factor, pnt.Y() * scale_factor, pnt.Z() * scale_factor])
+
+                    # Mesh vertices stay in the reference frame, not the live pose.
+                    if body is not None:
+                        translated = world_coords - ref_origin
+                        local_coords = ref_rotation.T @ translated
+                        coords = tuple(local_coords)
+                    else:
+                        coords = tuple(world_coords)
+
+                    # Check if this vertex already exists (with tolerance)
+                    vertex_key = tuple(round(c, 6) for c in coords)
+
+                    if vertex_key not in vertex_map:
+                        vertices.append(coords)
+                        vertex_map[vertex_key] = vertex_index
+                        local_to_global[i] = vertex_index
+                        vertex_index += 1
+                    else:
+                        local_to_global[i] = vertex_map[vertex_key]
+
+                # Get triangles (faces)
+                num_triangles = face_triangulation.NbTriangles()
+
+                for i in range(1, num_triangles + 1):
+                    triangle = face_triangulation.Triangle(i)
+                    n1, n2, n3 = triangle.Get()
+                    if flip:
+                        n2, n3 = n3, n2
+
+                    # Map to global indices
+                    v1 = local_to_global[n1]
+                    v2 = local_to_global[n2]
+                    v3 = local_to_global[n3]
+
+                    # OBJ face format: indices are 1-based
+                    faces.append((v1, v2, v3))
+
                 face_explorer.Next()
             
+            if not faces:
+                print(f"No triangles for {name}")
+                return False
+
             # Write OBJ file
             with open(filepath, 'w') as f:
                 f.write(f"# OBJ file exported from Multi-Body Dynamics Preprocessor\n")

@@ -103,6 +103,43 @@ class ApplicationControlBridge(QObject):
         if self.dynamics.running:
             raise ValueError("Dynamics is running. Call dynamics_stop first.")
 
+    def _capture_window(self) -> str:
+        """Grab the whole main window, painting each OpenGL viewport's own dump over its area.
+
+        QWidget.grab() cannot read native OpenGL surfaces, so every visible qtViewer3d is
+        dumped through OpenCASCADE and composited at its window position.
+        """
+        from OCC.Display.qtDisplay import qtViewer3d
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QImage, QPainter
+
+        w = self.window
+        pixmap = w.grab()
+        painter = QPainter(pixmap)
+        try:
+            for viewer in w.findChildren(qtViewer3d):
+                if not viewer.isVisible() or viewer.width() <= 0 or viewer.height() <= 0:
+                    continue
+                with tempfile.NamedTemporaryFile(suffix=".png", prefix="mbd-vp-", delete=False) as tmp:
+                    vp_path = tmp.name
+                try:
+                    if viewer._display.View.Dump(vp_path):
+                        image = QImage(vp_path)
+                        if not image.isNull():
+                            top_left = viewer.mapTo(w, QPoint(0, 0))
+                            target = image.scaled(viewer.width(), viewer.height())
+                            painter.drawImage(top_left, target)
+                finally:
+                    Path(vp_path).unlink(missing_ok=True)
+        finally:
+            painter.end()
+        with tempfile.NamedTemporaryFile(suffix=".png", prefix="mbd-window-", delete=False) as output:
+            path = output.name
+        if not pixmap.save(path, "PNG"):
+            Path(path).unlink(missing_ok=True)
+            raise RuntimeError("Window capture failed.")
+        return path
+
     def _body(self, body_id):
         body = self.window.document.body_by_id(int(body_id))
         if body is None:
@@ -317,6 +354,19 @@ class ApplicationControlBridge(QObject):
                 Path(path).unlink(missing_ok=True)
                 raise RuntimeError("Viewer capture failed.")
             return {"path": path}
+        if command == "capture_window":
+            return {"path": self._capture_window()}
+        if command == "set_window_state":
+            state = str(arguments.get("state", "maximized")).lower()
+            if state == "maximized":
+                w.showMaximized()
+            elif state == "normal":
+                w.showNormal()
+            elif state == "fullscreen":
+                w.showFullScreen()
+            else:
+                raise ValueError("state must be 'maximized', 'normal' or 'fullscreen'.")
+            return {"state": state}
         if command == "dynamics_status":
             return json_safe(self.dynamics.summary(
                 include_history=bool(arguments.get("include_history", False)),

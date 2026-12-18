@@ -318,9 +318,7 @@ def build_payload(document, project_path: str, step_file: str) -> dict:
         "bodies": bodies,
         "frames": frames,
         "joints": joints,
-        "forces": [_force_record(force) for force in document.forces.values()],
-        "torques": [_torque_record(torque) for torque in document.torques.values()],
-        "force_elements": [_force_element_record(el) for el in getattr(document, "force_elements", {}).values()],
+        **serialize_loads(document.forces, document.torques, getattr(document, "force_elements", {})),
     }
 
 
@@ -622,6 +620,15 @@ def _frame_from_record(record: dict, fallback_name: str) -> Frame:
         origin=np.array(record["origin"], dtype=float),
         rotation_matrix=np.array(record["rotation_matrix"], dtype=float),
     )
+
+
+def serialize_loads(forces, torques, force_elements) -> dict:
+    """Serialize the same physical loads for project files and assembly exports."""
+    return {
+        "forces": [_force_record(force) for force in forces.values()],
+        "torques": [_torque_record(torque) for torque in torques.values()],
+        "force_elements": [_force_element_record(el) for el in force_elements.values()],
+    }
 
 
 def _force_record(force: Force) -> dict:

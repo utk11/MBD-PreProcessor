@@ -19,6 +19,7 @@ import numpy as np
 from core.data_structures import Joint, State
 from core.kinematics.backends.julia_client import (
     get_shared_julia_client,
+    serialize_ground_pose,
     serialize_prepared_model,
 )
 from core.kinematics.prepared import (
@@ -279,37 +280,21 @@ class KinematicSolver:
                 return np.array(pose.rotation_matrix, dtype=np.float64, copy=True)
         return np.eye(3)
 
-    def _ground_pose_lists(self):
-        origin, rotation = self.ground_pose
-        return (
-            np.asarray(origin, dtype=float).tolist(),
-            np.asarray(rotation, dtype=float).tolist(),
-        )
-
     def _poses_dict(self, model, pose_map) -> Dict[str, list]:
-        out: Dict[str, list] = {}
-        eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        zero = [0.0, 0.0, 0.0]
-        if pose_map is not None:
-            for bid in model.body_ids:
-                pair = pose_map.get(int(bid))
-                if pair is None:
-                    out[str(int(bid))] = [zero, eye]
-                else:
-                    out[str(int(bid))] = [
-                        np.asarray(pair[0], dtype=float).tolist(),
-                        np.asarray(pair[1], dtype=float).tolist(),
-                    ]
-            return out
+        out = {}
+        identity = (np.zeros(3), np.eye(3))
         for bid in model.body_ids:
-            pose = self.state.get_body_pose(int(bid)) if self.state is not None else None
-            if pose is None:
-                out[str(int(bid))] = [zero, eye]
+            if pose_map is not None:
+                pair = pose_map.get(int(bid))
             else:
-                out[str(int(bid))] = [
-                    np.asarray(pose.origin, dtype=float).tolist(),
-                    np.asarray(pose.rotation_matrix, dtype=float).tolist(),
-                ]
+                pose = self.state.get_body_pose(int(bid)) if self.state is not None else None
+                pair = None if pose is None else (pose.origin, pose.rotation_matrix)
+            origin, rotation = identity if pair is None else pair
+            origin = np.asarray(origin, dtype=float)
+            rotation = np.asarray(rotation, dtype=float)
+            if not np.isfinite(origin).all() or not np.isfinite(rotation).all():
+                raise ValueError(f"Non-finite pose for body {bid}")
+            out[str(int(bid))] = [origin.tolist(), rotation.tolist()]
         return out
 
     def _body_rotations(self, pose_map=None) -> Dict[int, np.ndarray]:
@@ -481,6 +466,7 @@ class KinematicSolver:
         try:
             with trace.phase("prepare"):
                 model = self._ensure_model(trace, stamp, pose_map)
+                poses = self._poses_dict(model, pose_map)
                 self._ensure_uploaded(model)
         except ValueError as exc:
             return self._invalid(f"Invalid model: {exc}", stamp, trace)
@@ -488,8 +474,8 @@ class KinematicSolver:
         raw = self._client.call({
             "cmd": "solve_assembly",
             "session_id": self._session_id,
-            "ground_pose": self._ground_pose_lists(),
-            "poses": self._poses_dict(model, pose_map),
+            "ground_pose": serialize_ground_pose(self.ground_pose),
+            "poses": poses,
             "max_iters": int(max_iters),
             "tol": float(tol),
             "joint_weight": 1e3,
@@ -526,6 +512,7 @@ class KinematicSolver:
         try:
             with trace.phase("prepare"):
                 model = self._ensure_model(trace, stamp, pose_map)
+                poses = self._poses_dict(model, pose_map)
                 self._ensure_uploaded(model)
         except ValueError as exc:
             return self._invalid(f"Invalid model: {exc}", stamp, trace)
@@ -533,8 +520,8 @@ class KinematicSolver:
         raw = self._client.call({
             "cmd": "solve_drag",
             "session_id": self._session_id,
-            "ground_pose": self._ground_pose_lists(),
-            "poses": self._poses_dict(model, pose_map),
+            "ground_pose": serialize_ground_pose(self.ground_pose),
+            "poses": poses,
             "dragged_body_id": int(dragged_body_id),
             "target_origin": np.asarray(target_origin, dtype=float).tolist(),
             "target_rotation": np.asarray(target_rotation, dtype=float).tolist(),
@@ -561,6 +548,7 @@ class KinematicSolver:
         try:
             with trace.phase("prepare"):
                 model = self._ensure_model(trace, request.stamp, request.poses)
+                poses = self._poses_dict(model, request.poses)
                 self._ensure_uploaded(model)
         except ValueError as exc:
             return self._invalid(f"Invalid model: {exc}", request.stamp, trace)
@@ -568,8 +556,8 @@ class KinematicSolver:
         raw = self._client.call({
             "cmd": "diagnose",
             "session_id": self._session_id,
-            "ground_pose": self._ground_pose_lists(),
-            "poses": self._poses_dict(model, request.poses),
+            "ground_pose": serialize_ground_pose(self.ground_pose),
+            "poses": poses,
             "tol": float(request.tol),
             "diagnostics_tol": 1e-8,
             "trace": bool(request.trace),

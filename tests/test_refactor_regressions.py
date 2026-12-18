@@ -23,9 +23,7 @@ if str(ROOT) not in sys.path:
 from core.assembly_document import AssemblyDocument
 from core.data_structures import Frame
 from core.kinematics import KinematicSolver
-from core.kinematics.prepared import prepare
 from core.kinematics.reports import SolveReport
-from core.kinematics.workspace import create_workspace, ensure_workspace, validate_workspace
 from core.project_store import (
     LoadedProject, ProjectValidationError, prepare_import_document,
     read_project, save_project, validate_against_bodies,
@@ -62,20 +60,20 @@ def spin_until(predicate, timeout_ms=5000):
 
 
 class BindingTests(unittest.TestCase):
-    def test_same_topology_replacement_refreshes_markers_without_recompile(self):
+    def test_same_topology_replacement_refreshes_markers_without_worker_restart(self):
         bodies, joints, state = build_pendulum(False)
         solver = KinematicSolver(bodies, joints, state)
         try:
             original = solver.solve_assembly(max_iters=0, analyze=False)
             self.assertAlmostEqual(original.max_residual, 0.0)
-            compiled = solver.evaluator.compile_count
+            boots = solver._client.boot_count
             replacement = copy.deepcopy(joints[0])
             replacement.marker1.origin += np.array([0.25, 0.0, 0.0])
             solver.joints = [replacement]
             solver.invalidate("topology")
             changed = solver.solve_assembly(max_iters=0, analyze=False)
             self.assertAlmostEqual(changed.max_residual, 0.25)
-            self.assertEqual(solver.evaluator.compile_count, compiled)
+            self.assertEqual(solver._client.boot_count, boots)
             solver.joints = joints
             solver.invalidate("topology")
             restored = solver.solve_assembly(max_iters=0, analyze=False)
@@ -229,42 +227,6 @@ class FrameTests(unittest.TestCase):
         np.testing.assert_allclose(direct.origin, [1.0, 3.0, 0.0])
 
 
-class SparseWorkspaceTests(unittest.TestCase):
-    def test_sparse_workspaces_omit_dense_matrices_and_can_switch_back(self):
-        bodies, joints, _ = build_pendulum(False)
-        model = prepare(bodies, joints)
-        sparse = create_workspace(model, dense_linear=False)
-        validate_workspace(sparse)
-        for name in ("jacobian", "normal", "system", "gradient"):
-            self.assertEqual(getattr(sparse, name).nbytes, 0)
-        self.assertIs(ensure_workspace(sparse, model, dense_linear=False), sparse)
-        dense = ensure_workspace(sparse, model)
-        self.assertIsNot(dense, sparse)
-        self.assertGreater(dense.jacobian.nbytes, 0)
-        validate_workspace(dense)
-
-    def test_sparse_full_solve_drag_and_diagnostics_need_no_persistent_dense_matrices(self):
-        for strategy in ("superlu", "lsmr", "cg"):
-            with self.subTest(strategy=strategy):
-                bodies, joints, state = build_pendulum(True)
-                solver = KinematicSolver(bodies, joints, state, linear_solver=strategy)
-                try:
-                    solver.prewarm()
-                    report = solver.solve_assembly(max_iters=30, tol=1e-8, analyze=True)
-                    self.assertTrue(report.finite)
-                    self.assertTrue(report.converged)
-                    self.assertEqual(report.dof, 1)
-                    pose = state.get_body_pose(1)
-                    drag = solver.solve_drag(1, pose.origin + [0.02, 0.01, 0.0], analyze=False)
-                    self.assertTrue(drag.finite)
-                    self.assertIsNone(drag.dof)
-                    for name in ("jacobian", "normal", "system", "gradient"):
-                        self.assertEqual(getattr(solver._workspace, name).nbytes, 0)
-                    validate_workspace(solver._workspace)
-                finally:
-                    solver.release()
-
-
 class ResultAndShutdownTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -329,7 +291,7 @@ class ResultAndShutdownTests(unittest.TestCase):
         importer.isRunning.return_value = True
         controller = SimpleNamespace(scheduler=solver, shutdown=Mock())
         window = SimpleNamespace(
-            _close_requested=False, _drag_update_timer=Mock(), setEnabled=Mock(),
+            _close_requested=False, _save_ui_settings=Mock(), _drag_update_timer=Mock(), setEnabled=Mock(),
             controller=controller, _load_workers={importer}, statusBar=Mock(), close=Mock(),
         )
         event = Mock()

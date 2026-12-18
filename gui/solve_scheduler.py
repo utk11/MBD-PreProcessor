@@ -1,6 +1,6 @@
 """One active solve and one replaceable pending target, on a single worker thread.
 
-The worker owns the JAX session. It never reads widgets or writes the live
+The worker owns the Julia solver session. It never reads widgets or writes the live
 document. Mouse targets replace the pending request instead of queueing.
 A finished result is delivered even when a newer target is already waiting, so
 fast input still produces visible motion. The final mouse target is kept.

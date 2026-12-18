@@ -1,32 +1,18 @@
-"""
-Create a test STEP file with explicit millimeter units
-"""
+"""Generate the millimetre STEP fixture without touching files on import."""
 
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPControl import STEPControl_Writer, STEPControl_AsIs
-from OCC.Core.Interface import Interface_Static
 
-# Create a 100mm x 50mm x 30mm box
-box = BRepPrimAPI_MakeBox(100, 50, 30).Shape()
 
-# Create a STEP writer
-writer = STEPControl_Writer()
+def write_box(path):
+    box = BRepPrimAPI_MakeBox(100, 50, 30).Shape()
+    writer = STEPControl_Writer()
+    if writer.Transfer(box, STEPControl_AsIs) != IFSelect_RetDone:
+        raise RuntimeError("Could not transfer the box to STEP")
+    if writer.Write(str(path)) != IFSelect_RetDone:
+        raise RuntimeError(f"Could not write {path}")
 
-# Set the unit to millimeters explicitly
-Interface_Static.SetCVal("write.step.unit", "MM")
-Interface_Static.SetCVal("xstep.cascade.unit", "MM")
 
-print("Creating STEP file with millimeter units...")
-print("Box dimensions: 100mm x 50mm x 30mm")
-print("Expected volume: 150,000 mm³ = 0.00015 m³")
-
-# Transfer the shape
-writer.Transfer(box, STEPControl_AsIs)
-
-# Write the file
-status = writer.Write("tests/test_mm.step")
-
-if status == 1:  # IFSelect_RetDone
-    print("✓ Created tests/test_mm.step successfully")
-else:
-    print(f"✗ Failed to write STEP file. Status: {status}")
+if __name__ == "__main__":
+    write_box("tests/test_mm.step")

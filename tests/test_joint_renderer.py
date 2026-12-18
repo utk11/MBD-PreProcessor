@@ -2,12 +2,12 @@ import sys
 import os
 import unittest
 from unittest.mock import MagicMock
-import numpy as np
 
 # Add project root to path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from core.data_structures import Joint, JointType, Frame
+from tests.kinematics_fixtures import make_body
 from visualization.joint_renderer import JointRenderer
 
 class TestJointRenderer(unittest.TestCase):
@@ -26,10 +26,11 @@ class TestJointRenderer(unittest.TestCase):
         # Create a test joint
         f1 = Frame(origin=[0, 0, 0], name="F1")
         f2 = Frame(origin=[1, 1, 1], name="F2")
-        joint = Joint("TestJoint", JointType.REVOLUTE, 0, 1, f1, f2)
+        joint = Joint("TestJoint", JointType.REVOLUTE, 0, 1, f1)
+        joint.marker1, joint.marker2 = f1, f2
         
         # Call render
-        self.renderer.render_joint(joint)
+        self.renderer.render_joint(joint, bodies=[make_body(i, [0, 0, 0]) for i in (0, 1)])
         
         # Verify frame renderer was called twice
         self.assertEqual(self.renderer.frame_renderer.render_frame.call_count, 2)
@@ -51,8 +52,8 @@ class TestJointRenderer(unittest.TestCase):
         self.renderer.remove_joint("TestJoint")
         
         # Verify frame renderer remove was called
-        self.renderer.frame_renderer.remove_frame.assert_any_call("FrameName1")
-        self.renderer.frame_renderer.remove_frame.assert_any_call("FrameName2")
+        self.renderer.frame_renderer.remove_frame.assert_any_call("FrameName1", update_viewer=False)
+        self.renderer.frame_renderer.remove_frame.assert_any_call("FrameName2", update_viewer=False)
         
         # Verify display remove was called
         self.mock_display.Context.Remove.assert_called()

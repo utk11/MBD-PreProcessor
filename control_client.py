@@ -34,7 +34,7 @@ def wait_for_events(
     sleep_fn = time.sleep if sleep is None else sleep
 
     cursor = int(since)
-    latest_seq = cursor
+    page_size = 200
     timeout = max(0.0, float(timeout_s))
     settle = max(0.0, float(settle_s))
     poll_interval = max(0.01, float(poll_interval_s))
@@ -46,20 +46,15 @@ def wait_for_events(
     last_event_time = None
 
     while True:
-        resp = fetch_events(since=cursor, kinds=kind_list, limit=200)
+        resp = fetch_events(since=cursor, kinds=kind_list, limit=page_size)
         now = now_fn()
         raw_events = list(resp.get("events", []))
-        resp_latest = int(resp.get("latest_seq", latest_seq))
-        if resp_latest > latest_seq:
-            latest_seq = resp_latest
+        # Older bridges report the log head even when a page is truncated.
+        # Advance through consumed events, including filtered agent activity.
         if raw_events:
-            max_ev_seq = max(int(ev["seq"]) for ev in raw_events)
-            if max_ev_seq > cursor:
-                cursor = max_ev_seq
-            if max_ev_seq > latest_seq:
-                latest_seq = max_ev_seq
-        elif latest_seq > cursor:
-            cursor = latest_seq
+            cursor = max(cursor, int(raw_events[-1]["seq"]))
+        if len(raw_events) < page_size:
+            cursor = max(cursor, int(resp.get("latest_seq", cursor)))
 
         if include_agent:
             batch = raw_events
@@ -70,15 +65,15 @@ def wait_for_events(
             collected.extend(batch)
             last_event_time = now
             if any(is_immediate_event(ev) for ev in batch):
-                return {"events": collected, "latest_seq": latest_seq, "timed_out": False}
+                return {"events": collected, "latest_seq": cursor, "timed_out": False}
 
         if collected and last_event_time is not None and (now - last_event_time) >= settle:
-            return {"events": collected, "latest_seq": latest_seq, "timed_out": False}
+            return {"events": collected, "latest_seq": cursor, "timed_out": False}
 
         if now >= deadline:
             if collected:
-                return {"events": collected, "latest_seq": latest_seq, "timed_out": False}
-            return {"events": [], "latest_seq": latest_seq, "timed_out": True}
+                return {"events": collected, "latest_seq": cursor, "timed_out": False}
+            return {"events": [], "latest_seq": cursor, "timed_out": True}
 
         wait_s = min(poll_interval, max(0.0, deadline - now))
         if collected and last_event_time is not None:

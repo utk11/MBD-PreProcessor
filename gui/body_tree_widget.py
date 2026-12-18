@@ -24,10 +24,6 @@ class BodyTreeWidget(QWidget):
     joint_selected = Signal(str) # Emits joint name
     # Signal emitted when a joint deletion is requested
     delete_joint_requested = Signal(str) # Emits joint name
-    # Signal emitted when body isolation is requested
-    isolate_body_requested = Signal(int) # Emits body ID
-    # Signal emitted when exiting isolation mode
-    exit_isolation_requested = Signal()
     # Signal emitted when a force is selected
     force_selected = Signal(str) # Emits force name
     # Signal emitted when a force deletion is requested
@@ -339,17 +335,6 @@ class BodyTreeWidget(QWidget):
             menu = QMenu()
             
             if len(selected_bodies) == 1:
-                # Single body selected - show isolation options
-                isolate_action = QAction("Isolate Body", self)
-                isolate_action.triggered.connect(lambda: self._request_isolate_body(item))
-                menu.addAction(isolate_action)
-                
-                exit_isolate_action = QAction("Exit Isolation", self)
-                exit_isolate_action.triggered.connect(self._request_exit_isolation)
-                menu.addAction(exit_isolate_action)
-                
-                menu.addSeparator()
-                
                 delete_action = QAction("Delete Body", self)
                 delete_action.setEnabled(self._editing_enabled)
                 delete_action.triggered.connect(lambda: self._request_delete_body(item))
@@ -450,13 +435,3 @@ class BodyTreeWidget(QWidget):
         
         if body_ids:
             self.delete_multiple_bodies_requested.emit(body_ids)
-    
-    def _request_isolate_body(self, item):
-        """Request isolation of a specific body"""
-        body_id = item.data(0, Qt.UserRole)
-        if body_id is not None:
-            self.isolate_body_requested.emit(body_id)
-    
-    def _request_exit_isolation(self):
-        """Request to exit isolation mode"""
-        self.exit_isolation_requested.emit()

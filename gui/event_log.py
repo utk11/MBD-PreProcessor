@@ -68,7 +68,10 @@ class EventLog:
         kinds: Optional[Iterable[str]] = None,
         limit: int = 200,
     ) -> tuple[list[dict], int]:
-        """Return (events, latest_seq) with event['seq'] > seq, optionally filtered by kinds."""
+        """Return matching events and the sequence to resume from.
+
+        A full page stops at its last event. A zero limit probes the log head.
+        """
         since_seq = int(seq)
         max_items = max(0, int(limit))
         kind_set = set(str(k) for k in kinds) if kinds is not None else None
@@ -81,7 +84,7 @@ class EventLog:
                     continue
                 matched.append(ev)
                 if len(matched) >= max_items:
-                    break
+                    return matched, ev["seq"]
         return matched, self._seq
 
     def clear(self) -> None:
