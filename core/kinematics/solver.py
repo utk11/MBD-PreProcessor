@@ -315,7 +315,13 @@ class KinematicSolver:
     def _ensure_model(self, trace: PhaseTrace, stamp: Optional[RevisionStamp], pose_map=None):
         use_revisions = stamp is not None and stamp.use_revisions
         if use_revisions:
-            if self._model is None or stamp.topology_revision != self._topology_revision:
+            # Locks are chosen per request and do not advance a document revision.
+            locks_changed = (
+                self._model is not None
+                and set(self._model.locked_body_ids) != self.locked_body_ids
+            )
+            if (self._model is None or locks_changed
+                    or stamp.topology_revision != self._topology_revision):
                 trace.stale_model = self._model is not None
                 self._model = self._prepare(pose_map)
                 self._uploaded_key = None

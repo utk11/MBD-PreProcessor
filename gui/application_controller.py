@@ -42,7 +42,6 @@ class ApplicationController(QObject):
         self._assembly_message = False
         self._silent_requests = set()
         self._require_feasible_requests = set()
-        self._locked_body_ids_by_request = {}
         self.trace_enabled = False
 
     def attach_viewer(self) -> None:
@@ -81,7 +80,6 @@ class ApplicationController(QObject):
         if pending is not None:
             self._silent_requests.discard(pending.request_id)
             self._require_feasible_requests.discard(pending.request_id)
-            self._locked_body_ids_by_request.pop(pending.request_id, None)
         self.scheduler.reset_document()
         self._set_status(f"Linear solver: {labels[key]} (dragging and Solve Assembly)")
         if self.document.joints:
@@ -113,12 +111,13 @@ class ApplicationController(QObject):
             QMessageBox.warning(self.window, "No State", "Assembly state is not initialized.")
             return
         self._assembly_message = True
-        intent = self.scheduler.submit_assembly()
+        # An idle scheduler builds the request during submission, so the lock
+        # has to travel on the intent rather than be recorded afterwards.
+        locked = () if reference_body_id is None else (int(reference_body_id),)
+        intent = self.scheduler.submit_assembly(locked_body_ids=locked)
         if intent is not None:
             if require_feasible:
                 self._require_feasible_requests.add(intent.request_id)
-            if reference_body_id is not None:
-                self._locked_body_ids_by_request[intent.request_id] = (int(reference_body_id),)
             if not notify:
                 self._silent_requests.add(intent.request_id)
             return intent.request_id
@@ -182,7 +181,7 @@ class ApplicationController(QObject):
             pin_weight=intent.pin_weight if intent.kind == "drag" else 0.0,
             pin_orientation=False,
             analyze=intent.kind in ("assembly", "diagnose"),
-            locked_body_ids=self._locked_body_ids_by_request.get(intent.request_id, ()),
+            locked_body_ids=intent.locked_body_ids,
             linear_solver=self.linear_solver_name,
             trace=bool(self.trace_enabled),
         )
@@ -192,7 +191,6 @@ class ApplicationController(QObject):
         self._silent_requests.discard(report.request_id)
         require_feasible = report.request_id in self._require_feasible_requests
         self._require_feasible_requests.discard(report.request_id)
-        self._locked_body_ids_by_request.pop(report.request_id, None)
         # Changing the solver cancels older work, including preparation and
         # assembly notifications. An in-flight request finishes on the worker.
         if (int(report.epoch) != int(self.scheduler.queue.epoch)
