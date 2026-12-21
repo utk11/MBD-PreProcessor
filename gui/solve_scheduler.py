@@ -9,7 +9,7 @@ fast input still produces visible motion. The final mouse target is kept.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal, Slot
@@ -31,6 +31,7 @@ class SolveIntent:
     tol: float = 1e-6
     pin_weight: float = 1.0
     pin_orientation: bool = False
+    locked_body_ids: Tuple[int, ...] = ()
 
 
 def result_is_acceptable(
@@ -129,12 +130,16 @@ class SolveQueue:
             return
         self.diagnose_needed = True
 
-    def submit_assembly(self, max_iters: int = 80, tol: float = 1e-9) -> SolveIntent:
+    def submit_assembly(self, max_iters: int = 80, tol: float = 1e-9,
+                        locked_body_ids: Tuple[int, ...] = ()) -> SolveIntent:
         """Drop drag work. An in-flight drag keeps its old epoch and cannot commit."""
         self.epoch += 1
         self.drag_suspended = True
         self.diagnose_needed = False
-        self.pending = self._make("assembly", analyze=True, max_iters=max_iters, tol=tol)
+        self.pending = self._make(
+            "assembly", analyze=True, max_iters=max_iters, tol=tol,
+            locked_body_ids=tuple(int(body_id) for body_id in locked_body_ids),
+        )
         return self.pending
 
     def request_prewarm(self) -> None:
@@ -212,10 +217,10 @@ class SolveScheduler(QObject):
         self.queue.mark_final()
         self.pump()
 
-    def submit_assembly(self):
+    def submit_assembly(self, locked_body_ids: Tuple[int, ...] = ()):
         if self._closed or self.queue.drag_suspended:
             return
-        intent = self.queue.submit_assembly()
+        intent = self.queue.submit_assembly(locked_body_ids=locked_body_ids)
         self.on_status("Solving assembly...")
         self.pump()
         return intent
